@@ -21,7 +21,32 @@ MODULE = PYTHON + r"(?: -[23](?:\.\d+)?)? -m "
 
 
 def directory(value):
-    return Path(value or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").absolute()
+    # Expand `~` ourselves: a quoted or PowerShell `~/x` would otherwise become a literal `./~` folder.
+    raw = value or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    return Path(os.path.expanduser(raw)).absolute()
+
+
+def same_directory(saved, root):
+    """The manifest's folder is `root`, whatever its spelling (case, slash style, symlinks)."""
+    return isinstance(saved, str) and bool(saved) and util.path_key(saved) == util.path_key(root)
+
+
+def launches_this(script, folders):
+    """True when the `mentat-wiki` found on PATH runs this installation: a script in one of its scripts
+    folders, a symlink to one, or a byte-identical copy of one. pipx and uv tool symlink (POSIX) or copy
+    (Windows) the launcher into ~/.local/bin. A launcher embeds its interpreter path, so another
+    installation's launcher has different bytes."""
+    found = Path(script)
+    if found.resolve().parent in [Path(p).resolve() for p in folders]:
+        return True
+    for folder in folders:
+        own = Path(folder) / found.name
+        try:
+            if own.stat().st_size == found.stat().st_size and own.read_bytes() == found.read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def command(override, cfg):
@@ -36,7 +61,7 @@ def command(override, cfg):
     if script:
         user = sysconfig.get_preferred_scheme("user")
         folders = (sysconfig.get_path("scripts"), sysconfig.get_path("scripts", scheme=user))
-        if Path(script).resolve().parent in [Path(p).resolve() for p in folders]:
+        if launches_this(script, folders):
             return "mentat-wiki"
     # Forward slashes: Claude Code runs hooks through bash on Windows, and bash eats backslashes.
     # Windows itself accepts `C:/...` paths, so the same string works from cmd and PowerShell too.
@@ -340,7 +365,7 @@ def claude(args):
         raise ValueError("settings, config and manifest paths must be distinct")
     snapshots = {p: read(p) for p in (path, cfg_path, record)}
     settings, cfg, manifest = (object_from(raw, p) for p, raw in snapshots.items())
-    if manifest and manifest.get("directory") != str(root):
+    if manifest and not same_directory(manifest.get("directory"), root):
         raise ValueError("manifest belongs to another Claude directory")
     old_settings = deepcopy(settings)
     installing = args.cmd == "install"
@@ -451,7 +476,7 @@ def check_install(claude_dir=None):
         settings = object_from(read(path), path)
         record = config.config_path().with_name("install-claude.json")
         manifest = object_from(read(record), record)
-        if manifest.get("directory") != str(root):
+        if not same_directory(manifest.get("directory"), root):
             manifest = {}
         cmds = [config.command(), manifest.get("command", "mentat-wiki")]
         present = {}
