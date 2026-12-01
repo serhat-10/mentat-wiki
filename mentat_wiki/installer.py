@@ -464,7 +464,14 @@ def claude(args):
         if not sys.stdin.isatty():
             print("Re-run with --yes to apply.", file=sys.stderr)
             raise SystemExit(1)
-        if input("Apply? [y/N] ").strip().lower() not in ("y", "yes"):
+        try:
+            answer = input("Apply? [y/N] ")
+        except EOFError:  # no input to read, e.g. NUL on Windows, which reports as a terminal
+            print()
+            print("Nothing was changed: no answer to the prompt. Re-run with --yes to apply.",
+                  file=sys.stderr)
+            return
+        if answer.strip().lower() not in ("y", "yes"):
             return
 
     apply(snapshots, writes, path, backup)

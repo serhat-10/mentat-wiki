@@ -158,7 +158,9 @@ class Vault:
 
     @contextlib.contextmanager
     def _rollback_on_error(self, *paths):
-        """Under the writer lock, undo raw-byte replacements and appended feedback on failure."""
+        """Under the writer lock, undo raw-byte replacements and appended feedback on failure.
+        Yields `track(path, original, current)` for a file reserved inside the block: `original` is
+        its bytes before this call (None: it did not exist), `current` what this call put there."""
         originals = {}
         for path in paths:
             try:
@@ -174,23 +176,32 @@ class Vault:
         appended = bytearray()
         prev_written, prev_ledger = self._written, self._ledger_appended
         self._written, self._ledger_appended = written, appended
+
+        def track(path, original, current):
+            originals[path] = original
+            written[path] = current
+
         try:
-            yield
+            yield track
         except BaseException as exc:
-            conflicts = []
+            # Every restoration is attempted on its own, so one locked file cannot strand the rest.
+            conflicts, failed = [], []
             for path, original in originals.items():
                 if path not in written:
                     continue
                 try:
-                    current = path.read_bytes()
-                except FileNotFoundError:
-                    current = None
-                if current != written[path]:
-                    conflicts.append(path)
-                elif original is None:
-                    path.unlink(missing_ok=True)
-                elif current != original:
-                    util.write_atomic_bytes(path, original)
+                    try:
+                        current = path.read_bytes()
+                    except FileNotFoundError:
+                        current = None
+                    if current != written[path]:
+                        conflicts.append(path)
+                    elif original is None:
+                        path.unlink(missing_ok=True)
+                    elif current != original:
+                        util.write_atomic_bytes(path, original)
+                except OSError:
+                    failed.append(path)
             if appended:
                 try:
                     if size is None:
@@ -211,16 +222,24 @@ class Vault:
                                 conflicts.append(ledger)
                 except FileNotFoundError:
                     conflicts.append(ledger)
-            if conflicts:
-                names = []
-                for p in conflicts:
-                    try:
-                        names.append(p.relative_to(self.root).as_posix())
-                    except ValueError:
-                        names.append(p.name)
-                raise VaultError(
-                    f"rollback left modified file(s) untouched: {', '.join(names)}; check manually"
-                ) from exc
+                except OSError:
+                    failed.append(ledger)
+            if conflicts or failed:
+                def names(found):
+                    out = []
+                    for p in found:
+                        try:
+                            out.append(p.relative_to(self.root).as_posix())
+                        except ValueError:
+                            out.append(p.name)
+                    return ", ".join(out)
+
+                problems = []
+                if conflicts:
+                    problems.append(f"left modified file(s) untouched: {names(conflicts)}")
+                if failed:
+                    problems.append(f"could not restore: {names(failed)}")
+                raise VaultError(f"rollback {'; '.join(problems)}; check manually") from exc
             raise
         finally:
             self._written, self._ledger_appended = prev_written, prev_ledger
@@ -437,20 +456,18 @@ class Vault:
                 meta["origin"] = origin
             meta.update(auto=bool(auto), status="draft")
             page = util.render_page(meta, f"# {title.strip()}\n\n{body.strip()}")
-            with self._rollback_on_error(self.index, self.state / "pending.json"):
-                slug, path = self._unique_slug(type_, title)
-                try:
-                    util.write_atomic(path, page)
-                    self._index_add(SECTION[type_], slug, summary, domain)
-                    outcome = "edited" if edited or (
-                        proposal_title is not None and hit
-                        and self.title_key(proposal_title) != self.title_key(title)
-                    ) else "kept"
-                    self._answer(items, hit, type_, title, outcome,
-                                 auto=bool(auto), domain=domain, project=project)
-                except BaseException:
-                    path.unlink(missing_ok=True)
-                    raise
+            with self._rollback_on_error(self.index, self.state / "pending.json") as track:
+                slug, path, reused = self._unique_slug(type_, title)
+                # On failure the page goes back to the empty reservation (or away), unless edited since.
+                track(path, b"" if reused else None, b"")
+                self._write(path, page)
+                self._index_add(SECTION[type_], slug, summary, domain)
+                outcome = "edited" if edited or (
+                    proposal_title is not None and hit
+                    and self.title_key(proposal_title) != self.title_key(title)
+                ) else "kept"
+                self._answer(items, hit, type_, title, outcome,
+                             auto=bool(auto), domain=domain, project=project)
         return path
 
     @staticmethod
@@ -462,7 +479,8 @@ class Vault:
 
     def _unique_slug(self, type_: str, title: str):
         """Reserve a filename unique across the wiki, since Obsidian resolves [[name]] by name. The same
-        title in the same folder is a duplicate and refused; another title that slugs the same gets -2."""
+        title in the same folder is a duplicate and refused; another title that slugs the same gets -2.
+        Returns (slug, path, reused): reused is True when an existing empty file was taken over."""
         base = util.slugify(title)
         folder = self.root / TYPE_DIR[type_]
         folder.mkdir(parents=True, exist_ok=True)
@@ -480,10 +498,10 @@ class Vault:
                         pass
                 except FileExistsError:
                     continue
-                return slug, path
+                return slug, path, False
             if (st is not None and stat.S_ISREG(st.st_mode) and st.st_size == 0
                     and not any(not self._same_file(h, path) for h in hits)):
-                return slug, path
+                return slug, path, True
             candidates = list(hits)
             if st is not None and path not in candidates:
                 candidates.append(path)
