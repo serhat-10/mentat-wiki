@@ -1,6 +1,8 @@
 """Vault operations. Code decides the folder and format; the agent supplies content."""
+import contextlib
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -104,10 +106,15 @@ class Vault:
             end = next((i for i in range(head + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
             body = [l for l in lines[head + 1:end] if l.strip() != NONE_YET]
             items = [i for i, l in enumerate(body) if l.startswith("- [[")]
-            if any(l.startswith(f"- [[{link}]]") for l in body):
+            matches = [i for i in items if body[i].startswith(f"- [[{link}]]")]
+            if len(matches) == 1:
                 return
-            at = items[-1] + 1 if items else 0
-            body.insert(at, entry)
+            if matches:
+                for i in reversed(matches[1:]):
+                    del body[i]
+            else:
+                at = items[-1] + 1 if items else 0
+                body.insert(at, entry)
             while body and body[0].strip() == "":
                 body.pop(0)
             while body and body[-1].strip() == "":
@@ -142,13 +149,49 @@ class Vault:
                     continue
         return out
 
+    @contextlib.contextmanager
+    def _rollback_on_error(self, *paths):
+        """Under the writer lock, undo text replacements and appended feedback on failure."""
+        originals = {}
+        for path in paths:
+            try:
+                with path.open(encoding="utf-8", newline="") as f:
+                    originals[path] = f.read()
+            except FileNotFoundError:
+                originals[path] = None
+            except UnicodeDecodeError as e:
+                raise VaultError(f"re-save {path.name} as UTF-8 before updating it") from e
+        ledger = self.state / "feedback.jsonl"
+        try:
+            size = ledger.stat().st_size
+        except FileNotFoundError:
+            size = None
+        try:
+            yield
+        except BaseException:
+            for path, original in originals.items():
+                if original is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != original.encode("utf-8"):
+                    util.write_atomic(path, original)
+            if size is None:
+                ledger.unlink(missing_ok=True)
+            elif ledger.stat().st_size != size:
+                with ledger.open("r+b") as f:
+                    f.truncate(size)
+            raise
+
     OUTCOMES = ("kept", "edited", "rejected", "ignored")
     _QUOTES = "\"'`\u201c\u201d\u2018\u2019\u00ab\u00bb"
 
     @staticmethod
     def title_key(title) -> str:
         """Title as matched between a proposal and its answer: casefold, one space, no outer quotes."""
-        return " ".join(str(title or "").strip(Vault._QUOTES + " \t\r\n").split()).casefold()
+        return " ".join(str(title or "").split()).strip(Vault._QUOTES + " ").casefold()
+
+    def _require_text(self, text, field):
+        if not self.title_key(text):
+            raise VaultError(f"{field} is required")
 
     @staticmethod
     def _age(item, now) -> float:
@@ -169,7 +212,7 @@ class Vault:
                 raise ValueError("expected a proposal list")
         except FileNotFoundError:
             return []
-        except (OSError, ValueError):
+        except ValueError:
             if recover:
                 if not path.is_file():
                     raise
@@ -293,6 +336,7 @@ class Vault:
             raise VaultError(f"refused, possible sensitive content ({', '.join(hits)}). Redact and retry.")
 
     def propose(self, type_: str, title: str) -> None:
+        self._require_text(title, "title")
         self._guard(title)
         with util.lock(self.state):
             items, hit, _ = self._prepare(type_, (title,))
@@ -316,7 +360,7 @@ class Vault:
 
     # -- capture ---------------------------------------------------------
     def keep(self, type_, title, summary, body="", domain=None, project=None, origin=None,
-             auto=False, value=3, effort=3, est_days=None, edited=False) -> Path:
+             auto=False, value=3, effort=3, est_days=None, edited=False, *, proposal_title=None) -> Path:
         self.check()
         if type_ not in TYPE_DIR:
             raise VaultError(f"type must be one of {sorted(TYPE_DIR)}; use `inbox` for unclear items")
@@ -327,15 +371,17 @@ class Vault:
         title = " ".join(title.split())
         origin = " ".join(origin.split()) if origin else origin
         est_days = " ".join(str(est_days).split()) if est_days is not None else None
-        if not summary:
-            raise VaultError("summary is required (one line)")
-        self._guard(title, summary, body, origin, est_days, project)
+        self._require_text(title, "title")
+        self._require_text(summary, "summary")
+        if proposal_title is not None:
+            self._require_text(proposal_title, "proposal title")
+        self._guard(title, proposal_title, summary, body, origin, est_days, project)
         if type_ == "idea":
             if not (1 <= int(value) <= 5 and 1 <= int(effort) <= 5):
                 raise VaultError("value and effort must be 1-5")
         with util.lock(self.state):
-            items, hit, _ = self._prepare(type_, () if auto else (title,), capture=True)
-            slug, path = self._unique_slug(type_, title)
+            titles = (proposal_title, title) if proposal_title is not None else (title,)
+            items, hit, _ = self._prepare(type_, () if auto and proposal_title is None else titles, capture=True)
             meta = {"type": type_, "domain": domain, "created": util.today(),
                     "updated": util.today(), "summary": summary}
             if type_ == "idea":
@@ -346,25 +392,42 @@ class Vault:
             if origin:
                 meta["origin"] = origin
             meta.update(auto=bool(auto), status="draft")
-            util.write_atomic(path, util.render_page(meta, f"# {title.strip()}\n\n{body.strip()}"))
-            self._index_add(SECTION[type_], slug, summary, domain)
-            self._answer(items, hit, type_, title, "edited" if edited else "kept",
-                         auto=bool(auto), domain=domain, project=project)
+            page = util.render_page(meta, f"# {title.strip()}\n\n{body.strip()}")
+            with self._rollback_on_error(self.index, self.state / "pending.json"):
+                slug, path = self._unique_slug(type_, title)
+                try:
+                    util.write_atomic(path, page)
+                    self._index_add(SECTION[type_], slug, summary, domain)
+                    outcome = "edited" if edited or (proposal_title is not None and hit) else "kept"
+                    self._answer(items, hit, type_, title, outcome,
+                                 auto=bool(auto), domain=domain, project=project)
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
         return path
 
     def _unique_slug(self, type_: str, title: str):
-        """Filename unique across the whole wiki, since Obsidian resolves [[name]] by name. The same
+        """Reserve a filename unique across the wiki, since Obsidian resolves [[name]] by name. The same
         title in the same folder is a duplicate and refused; another title that slugs the same gets -2."""
         base = util.slugify(title)
         folder = self.root / TYPE_DIR[type_]
+        folder.mkdir(parents=True, exist_ok=True)
         for n in range(1, 50):
             slug = base if n == 1 else f"{base[:56]}-{n}"
             hits = list(self.wiki.rglob(f"{slug}.md"))
-            if not hits:
-                return slug, folder / f"{slug}.md"
+            path = folder / f"{slug}.md"
+            if not os.path.lexists(path) and not hits:
+                try:
+                    with path.open("x", encoding="utf-8"):
+                        pass
+                except FileExistsError:
+                    continue
+                return slug, path
             for h in hits:
+                if h.parent != folder or not h.is_file():
+                    continue
                 m = re.search(r"^#\s+(.+)$", h.read_text(encoding="utf-8-sig", errors="replace"), re.M)
-                if h.parent == folder and m and " ".join(m.group(1).split()).casefold() == title.casefold():
+                if m and " ".join(m.group(1).split()).casefold() == title.casefold():
                     raise VaultError(f"already exists: {h.relative_to(self.root).as_posix()}. "
                                      "Update that page instead.")
         raise VaultError("could not find a free filename for this title")
@@ -372,6 +435,7 @@ class Vault:
     def inbox_add(self, line: str) -> Path:
         self.check()
         line = " ".join(line.split())
+        self._require_text(line, "inbox text")
         hits = util.privacy_scan(line)
         if hits:
             raise VaultError(f"refused, possible sensitive content ({', '.join(hits)}).")
@@ -386,24 +450,29 @@ class Vault:
     def project_dir(self, name: str) -> Path:
         return self.wiki / "projects" / util.slugify(name)
 
+    @staticmethod
+    def _decisions_template(slug):
+        return (f"---\ntype: project-status\ndomain: projects\nsummary: Decision log for {slug}\n"
+                f"updated: {util.today()}\n---\n\n# {slug}: decisions\n\nAppend only. One row per decision.\n\n"
+                "| Date | Decision | Why | Rejected alternatives | Origin |\n|---|---|---|---|---|\n")
+
     def register_project(self, name: str) -> Path:
         self.check()
         slug = util.slugify(name)
         d = self.project_dir(slug)
-        if d.exists():
-            return d
         t = util.today()
         head = lambda summary: (f"---\ntype: project-status\ndomain: projects\nsummary: {summary}\n"
                                 f"updated: {t}\n---\n\n")
         with util.lock(self.state):
-            util.write_atomic(d / "status.md", head(f"Current status of {slug}") + (
-                f"# {slug}: status\n\n## Where we left off\n_(nothing recorded yet)_\n\n"
-                f"## Next step\n- \n\nSee [[projects/{slug}/decisions]] and [[projects/{slug}/open-threads]].\n"))
-            util.write_atomic(d / "decisions.md", head(f"Decision log for {slug}") + (
-                f"# {slug}: decisions\n\nAppend only. One row per decision.\n\n"
-                "| Date | Decision | Why | Rejected alternatives | Origin |\n|---|---|---|---|---|\n"))
-            util.write_atomic(d / "open-threads.md", head(f"Open questions and next steps for {slug}") + (
-                f"# {slug}: open threads\n\nRewrite as threads open and close. Keep under ~300 words.\n\n- [ ] \n"))
+            if not os.path.lexists(d / "status.md"):
+                util.write_atomic(d / "status.md", head(f"Current status of {slug}") + (
+                    f"# {slug}: status\n\n## Where we left off\n_(nothing recorded yet)_\n\n"
+                    f"## Next step\n- \n\nSee [[projects/{slug}/decisions]] and [[projects/{slug}/open-threads]].\n"))
+            if not os.path.lexists(d / "decisions.md"):
+                util.write_atomic(d / "decisions.md", self._decisions_template(slug))
+            if not os.path.lexists(d / "open-threads.md"):
+                util.write_atomic(d / "open-threads.md", head(f"Open questions and next steps for {slug}") + (
+                    f"# {slug}: open threads\n\nRewrite as threads open and close. Keep under ~300 words.\n\n- [ ] \n"))
             self._index_add("Projects", f"projects/{slug}/status", f"Status of {slug}", "projects")
         return d
 
@@ -424,21 +493,30 @@ class Vault:
                auto=False) -> None:
         self.check()
         d = self._project(project)
+        self._require_text(decision, "decision")
+        if title is not None:
+            self._require_text(title, "title")
         cells = [util.today(), decision, why, rejected, origin]
         self._guard(*cells, title)
         row = "| " + " | ".join(" ".join(c.split()).replace("|", "/") for c in cells) + " |"
         path = d / "decisions.md"
         name = (title or decision)[:60]
         with util.lock(self.state):
+            try:
+                body = self._read(path)
+            except FileNotFoundError:
+                body = self._decisions_template(d.name)
             items, hit, _ = self._prepare("decision", () if auto else (title, decision), capture=True)
-            util.write_atomic(path, path.read_text(encoding="utf-8-sig").rstrip("\n") + "\n" + row + "\n")
-            self._answer(items, hit, "decision", name, "edited" if edited else "kept",
-                         project=project, auto=bool(auto))
+            with self._rollback_on_error(path, self.state / "pending.json"):
+                util.write_atomic(path, body.rstrip("\n") + "\n" + row + "\n")
+                self._answer(items, hit, "decision", name, "edited" if edited else "kept",
+                             project=project, auto=bool(auto))
 
     def wrap(self, project, where, next_step="", threads=None) -> None:
         self.check()
         d = self._project(project)
         slug = d.name
+        self._require_text(where, "wrap status")
         hits = util.privacy_scan(" ".join([where, next_step, *(threads or [])]))
         if hits:
             raise VaultError(f"refused, possible sensitive content ({', '.join(hits)}).")
@@ -446,7 +524,12 @@ class Vault:
         head = lambda summary: (f"---\ntype: project-status\ndomain: projects\nsummary: {summary}\n"
                                 f"updated: {t}\n---\n\n")
         nxt = f"- {next_step.strip()}\n" if next_step.strip() else "- \n"
-        with util.lock(self.state):
+        paths = [self.log, d / "status.md"]
+        if threads is not None:
+            paths.append(d / "open-threads.md")
+        with util.lock(self.state), self._rollback_on_error(*paths):
+            if not self.log.is_file():
+                raise VaultError("missing wiki/log.md")
             util.write_atomic(d / "status.md", head(f"Current status of {slug}") + (
                 f"# {slug}: status\n\n## Where we left off\n{where.strip()}\n\n## Next step\n{nxt}\n"
                 f"See [[projects/{slug}/decisions]] and [[projects/{slug}/open-threads]].\n"))
@@ -483,8 +566,9 @@ class Vault:
                         "One line per attempt, newest last: what was tried (command, parameters, output "
                         "path) and what happened. Failures count.\n")
             stamp = time.strftime("%Y-%m-%d %H:%M")
-            util.write_atomic(p, body + f"\n- {stamp} [{result}] {text}\n")
-            self.record(type="note", title=text[:60], outcome="kept", result=result, project=d.name)
+            with self._rollback_on_error(p):
+                util.write_atomic(p, body + f"\n- {stamp} [{result}] {text}\n")
+                self.record(type="note", title=text[:60], outcome="kept", result=result, project=d.name)
         return p
 
     def tail(self, path: Path, prefix: str, n: int) -> list:
