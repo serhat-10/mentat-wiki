@@ -58,7 +58,7 @@ def record_session(session_id, cwd=None, now=None) -> None:
             return
         now = time.time() if now is None else now
         path = _sessions_path()
-        with lock(path.with_name(path.name + ".lock"), timeout=_HOOK_LOCK_TIMEOUT):
+        with lock(path.parent / "locks" / "sessions", timeout=_HOOK_LOCK_TIMEOUT):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (FileNotFoundError, ValueError):
@@ -170,14 +170,14 @@ def render_page(meta: dict, body: str) -> str:
     return "\n".join(lines) + body.strip() + "\n"
 
 
-def write_atomic(path: Path, text: str, *, retry_seconds: float | None = None) -> None:
+def write_atomic_bytes(path: Path, data: bytes, *, retry_seconds: float | None = None) -> None:
     # On Windows os.replace fails while another process holds the target open (Obsidian, antivirus,
     # a reader), so retry briefly, and never leave temp files behind.
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         deadline = None if retry_seconds is None else time.monotonic() + retry_seconds
         for attempt in range(20):
             try:
@@ -195,6 +195,10 @@ def write_atomic(path: Path, text: str, *, retry_seconds: float | None = None) -
             os.unlink(tmp)
         except OSError:
             pass
+
+
+def write_atomic(path: Path, text: str, *, retry_seconds: float | None = None) -> None:
+    write_atomic_bytes(path, text.encode("utf-8"), retry_seconds=retry_seconds)
 
 
 @contextlib.contextmanager

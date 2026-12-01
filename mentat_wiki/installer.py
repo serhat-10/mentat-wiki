@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import site
 import sys
 import sysconfig
 from copy import deepcopy
@@ -31,21 +32,46 @@ def same_directory(saved, root):
     return isinstance(saved, str) and bool(saved) and util.path_key(saved) == util.path_key(root)
 
 
+def _launcher_names():
+    return ("mentat-wiki.exe", "mentat-wiki") if os.name == "nt" else ("mentat-wiki",)
+
+
+def _in_user_site() -> bool:
+    user_site = site.getusersitepackages()
+    if not isinstance(user_site, str) or not user_site:
+        return False
+    return config._under(util.path_key(__file__), util.path_key(user_site))
+
+
 def launches_this(script, folders):
-    """True when the `mentat-wiki` found on PATH runs this installation: a script in one of its scripts
-    folders, a symlink to one, or a byte-identical copy of one. pipx and uv tool symlink (POSIX) or copy
-    (Windows) the launcher into ~/.local/bin. A launcher embeds its interpreter path, so another
-    installation's launcher has different bytes."""
+    """True when the `mentat-wiki` found on PATH runs this installation: this environment's
+    `mentat-wiki` launcher, a symlink to it, or a byte-identical copy of it. pipx and uv tool
+    symlink (POSIX) or copy (Windows) the launcher into ~/.local/bin. A launcher embeds its
+    interpreter path, so another installation's launcher has different bytes."""
     found = Path(script)
-    if found.resolve().parent in [Path(p).resolve() for p in folders]:
-        return True
+    try:
+        resolved = found.resolve(strict=True)
+        if not resolved.is_file():
+            return False
+        found_size = resolved.stat().st_size
+    except OSError:
+        return False
+    found_bytes = None
     for folder in folders:
-        own = Path(folder) / found.name
-        try:
-            if own.stat().st_size == found.stat().st_size and own.read_bytes() == found.read_bytes():
-                return True
-        except OSError:
+        if not folder:
             continue
+        for name in _launcher_names():
+            own = Path(folder) / name
+            try:
+                if os.path.samefile(resolved, own):
+                    return True
+                if found_size > 0 and own.stat().st_size == found_size:
+                    if found_bytes is None:
+                        found_bytes = resolved.read_bytes()
+                    if own.read_bytes() == found_bytes:
+                        return True
+            except OSError:
+                continue
     return False
 
 
@@ -59,9 +85,11 @@ def command(override, cfg):
         return config.command()
     script = shutil.which("mentat-wiki")
     if script:
-        user = sysconfig.get_preferred_scheme("user")
-        folders = (sysconfig.get_path("scripts"), sysconfig.get_path("scripts", scheme=user))
-        if launches_this(script, folders):
+        folders = [sysconfig.get_path("scripts")]
+        if _in_user_site():
+            user = sysconfig.get_preferred_scheme("user")
+            folders.append(sysconfig.get_path("scripts", scheme=user))
+        if launches_this(script, [f for f in folders if f]):
             return "mentat-wiki"
     # Forward slashes: Claude Code runs hooks through bash on Windows, and bash eats backslashes.
     # Windows itself accepts `C:/...` paths, so the same string works from cmd and PowerShell too.
@@ -332,7 +360,7 @@ def write(path, value):
 
 
 def apply(snapshots, writes, settings_path, backup):
-    with util.lock(config.config_path().parent):
+    with config.locked():
         if any(read(p) != raw for p, raw in snapshots.items()):
             raise ValueError("files changed since preview; re-run to review")
         if backup:

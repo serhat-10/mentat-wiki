@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import site
 import subprocess
 import sys
 import sysconfig
@@ -176,10 +177,24 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(restored, original["permissions"]["allow"])
 
     def test_command_selection(self):
-        script = Path(sysconfig.get_path("scripts")) / "mentat-wiki"
-        user = Path(sysconfig.get_path("scripts", scheme=sysconfig.get_preferred_scheme("user")))
-        for path in (script, user / "mentat-wiki"):
-            with patch.object(installer.shutil, "which", return_value=str(path)) as which:
+        active = self.base / "active-scripts"
+        user = self.base / "user-scripts"
+        user_site = self.base / "user-site"
+        name = "mentat-wiki.exe" if os.name == "nt" else "mentat-wiki"
+        for folder, data in ((active, b"active"), (user, b"user")):
+            folder.mkdir()
+            (folder / name).write_bytes(data)
+
+        def scripts(key, scheme=None):
+            return str(user if scheme else active)
+
+        with patch.object(installer.sysconfig, "get_path", side_effect=scripts), \
+                patch.object(site, "getusersitepackages", return_value=str(user_site)):
+            with patch.object(installer.shutil, "which", return_value=str(active / name)) as which:
+                self.assertEqual(installer.command(None, {}), "mentat-wiki")
+                which.assert_called_once_with("mentat-wiki")
+            with patch.object(installer.shutil, "which", return_value=str(user / name)) as which, \
+                    patch.object(installer, "__file__", str(user_site / "mentat_wiki" / "installer.py")):
                 self.assertEqual(installer.command(None, {}), "mentat-wiki")
                 which.assert_called_once_with("mentat-wiki")
         config.save({"command": "runner"})

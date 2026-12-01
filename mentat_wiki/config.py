@@ -43,10 +43,19 @@ def _read_for_write(p: Path) -> dict:
     return {}
 
 
+def lock_dir(name: str) -> Path:
+    return config_path().parent / "locks" / name
+
+
+def locked(timeout: float = 10.0):
+    """Single-writer lock for user config and installer updates."""
+    return util.lock(lock_dir("config"), timeout=timeout)
+
+
 def save(cfg: dict) -> None:
     """Replace the config, refusing to overwrite an unreadable file."""
     p = config_path()
-    with util.lock(p.parent):
+    with locked():
         _read_for_write(p)
         util.write_atomic(p, json.dumps(cfg, indent=2))
 
@@ -55,7 +64,7 @@ def save(cfg: dict) -> None:
 def edit():
     """Hold the installer's config lock across a read, mutation and optional write."""
     p = config_path()
-    with util.lock(p.parent):
+    with locked():
         cfg = _read_for_write(p)
         original = deepcopy(cfg)
         yield cfg

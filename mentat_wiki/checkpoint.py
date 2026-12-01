@@ -43,7 +43,7 @@ def record(data, now=None) -> None:
         cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and data.get("cwd") else os.getcwd()
         folder = util._cwd_key(cwd)
         path = _path()
-        with util.lock(path.with_name(path.name + ".lock"), timeout=util._HOOK_LOCK_TIMEOUT):
+        with util.lock(path.parent / "locks" / "checkpoints", timeout=util._HOOK_LOCK_TIMEOUT):
             clean = {}
             for f, sessions in _load().items():
                 if not isinstance(sessions, dict):
