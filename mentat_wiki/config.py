@@ -1,6 +1,8 @@
 """User config: which vault, and which working folders map to which project."""
 import json
 import os
+from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 from . import util
@@ -23,10 +25,7 @@ def load() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def save(cfg: dict) -> None:
-    """Write the config, refusing to replace an existing file that does not parse: load() reads such a
-    file as {}, so saving over it would silently drop the vault path and project registrations."""
-    p = config_path()
+def _read_for_write(p: Path) -> dict:
     try:
         raw = p.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
@@ -35,11 +34,33 @@ def save(cfg: dict) -> None:
         raise ConfigError(f"cannot read {p} ({e}); fix or remove it, then retry") from e
     if raw is not None and raw.strip():
         try:
-            if not isinstance(json.loads(raw), dict):
+            data = json.loads(raw)
+            if not isinstance(data, dict):
                 raise ValueError("not a JSON object")
+            return data
         except ValueError as e:
             raise ConfigError(f"{p} is not valid JSON ({e}); fix or remove it, then retry") from e
-    util.write_atomic(p, json.dumps(cfg, indent=2))
+    return {}
+
+
+def save(cfg: dict) -> None:
+    """Replace the config, refusing to overwrite an unreadable file."""
+    p = config_path()
+    with util.lock(p.parent):
+        _read_for_write(p)
+        util.write_atomic(p, json.dumps(cfg, indent=2))
+
+
+@contextmanager
+def edit():
+    """Hold the installer's config lock across a read, mutation and optional write."""
+    p = config_path()
+    with util.lock(p.parent):
+        cfg = _read_for_write(p)
+        original = deepcopy(cfg)
+        yield cfg
+        if cfg != original:
+            util.write_atomic(p, json.dumps(cfg, indent=2))
 
 
 def _projects(cfg: dict) -> dict:
@@ -81,9 +102,8 @@ def hook_cwd(data):
 
 
 def register(folder, project: str) -> None:
-    cfg = load()
-    cfg["projects"] = {**_projects(cfg), _norm(folder): project}
-    save(cfg)
+    with edit() as cfg:
+        cfg["projects"] = {**_projects(cfg), _norm(folder): project}
 
 
 def project_for(cwd):

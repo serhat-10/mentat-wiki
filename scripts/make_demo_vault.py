@@ -26,7 +26,8 @@ def ago(days: int) -> str:
 # -- CLI plumbing ---------------------------------------------------------
 def demo_env(tmp: Path) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("MENTAT_VAULT", "MENTAT_CMD", "MENTAT_SESSION", "CLAUDE_SESSION_ID")}
+           if k not in ("MENTAT_VAULT", "MENTAT_CMD", "MENTAT_SESSION", "CLAUDE_SESSION_ID",
+                        "CLAUDE_CODE_SESSION_ID", "CLAUDECODE")}
     env["MENTAT_CONFIG"] = str(tmp / "config.json")
     env["CLAUDE_CONFIG_DIR"] = str(tmp / "claude")
     env["PYTHONIOENCODING"] = "utf-8"

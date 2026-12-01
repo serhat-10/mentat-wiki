@@ -27,6 +27,8 @@ def today() -> str:
 
 
 SESSION_TTL = 24 * 3600
+_HOOK_LOCK_TIMEOUT = 0.4
+_HOOK_RETRY_SECONDS = 0.4
 
 
 def _sessions_path() -> Path:
@@ -56,16 +58,17 @@ def record_session(session_id, cwd=None, now=None) -> None:
             return
         now = time.time() if now is None else now
         path = _sessions_path()
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        data = {k: v for k, v in data.items()
-                if isinstance(v, dict) and isinstance(v.get("ts"), (int, float)) and now - v["ts"] <= SESSION_TTL}
-        data[_cwd_key(cwd or os.getcwd())] = {"id": sid, "ts": now}
-        write_atomic(path, json.dumps(data))
+        with lock(path.with_name(path.name + ".lock"), timeout=_HOOK_LOCK_TIMEOUT):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            data = {k: v for k, v in data.items()
+                    if isinstance(v, dict) and isinstance(v.get("ts"), (int, float)) and now - v["ts"] <= SESSION_TTL}
+            data[_cwd_key(cwd or os.getcwd())] = {"id": sid, "ts": now}
+            write_atomic(path, json.dumps(data), retry_seconds=_HOOK_RETRY_SECONDS)
     except Exception:
         pass
 
@@ -92,14 +95,14 @@ def recorded_session(cwd=None, now=None) -> str:
 
 
 def default_origin(explicit=None) -> str:
-    """Origin for a captured page: --origin wins; else env MENTAT_SESSION, then CLAUDE_SESSION_ID
+    """Origin for a captured page: --origin wins; else env MENTAT_SESSION, then CLAUDE_CODE_SESSION_ID or legacy CLAUDE_SESSION_ID
     (first 8 chars); else the id the SessionStart hook recorded for this folder in the last 24 h;
     else the local capture time as `session:YYYY-MM-DD-HHMM`, so the field is never missing and
     still dates the capture. Limit: two live sessions in the same folder share one slot (last
     SessionStart wins)."""
     if explicit and explicit.strip():
         return explicit
-    for var in ("MENTAT_SESSION", "CLAUDE_SESSION_ID"):
+    for var in ("MENTAT_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"):
         sid = _clean_sid(os.environ.get(var, ""))
         if sid:
             return f"session:{sid}"
@@ -167,7 +170,7 @@ def render_page(meta: dict, body: str) -> str:
     return "\n".join(lines) + body.strip() + "\n"
 
 
-def write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str, *, retry_seconds: float | None = None) -> None:
     # On Windows os.replace fails while another process holds the target open (Obsidian, antivirus,
     # a reader), so retry briefly, and never leave temp files behind.
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,6 +178,7 @@ def write_atomic(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+        deadline = None if retry_seconds is None else time.monotonic() + retry_seconds
         for attempt in range(20):
             try:
                 os.replace(tmp, path)
@@ -182,7 +186,10 @@ def write_atomic(path: Path, text: str) -> None:
             except PermissionError:
                 if attempt == 19:
                     raise
-                time.sleep(0.05 * (attempt + 1))
+                delay = 0.05 * (attempt + 1)
+                if deadline is not None and time.monotonic() + delay > deadline:
+                    raise
+                time.sleep(delay)
     finally:
         try:
             os.unlink(tmp)

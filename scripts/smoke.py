@@ -7,7 +7,7 @@ import venv
 from pathlib import Path
 
 CLEAN_ENV = ("MENTAT_VAULT", "MENTAT_CMD", "MENTAT_SESSION", "CLAUDE_SESSION_ID",
-             "PYTHONPATH", "PYTHONHOME")
+             "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "PYTHONPATH", "PYTHONHOME")
 
 
 def venv_python(root: Path) -> Path:
