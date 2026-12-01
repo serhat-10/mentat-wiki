@@ -87,10 +87,10 @@ class TestVaultAtomicity(Base):
         link = "- [[projects/my-app/status]]"
         lines = self.v.index.read_text(encoding="utf-8").splitlines(keepends=True)
         entry = next(line for line in lines if line.startswith(link))
-        for count in (0, 2):
+        for count, expected in ((0, 1), (2, 2)):
             self.v.index.write_bytes("".join(entry * count if line == entry else line for line in lines).encode())
             self.v.register_project("my-app")
-            self.assertEqual(self.v.index.read_bytes().count(link.encode()), 1)
+            self.assertEqual(self.v.index.read_bytes().count(link.encode()), expected)
             for p in project.iterdir():
                 self.assertEqual(p.read_bytes(), template if p == missing else before[p.relative_to(self.root)])
             self.assertTrue(missing.exists())

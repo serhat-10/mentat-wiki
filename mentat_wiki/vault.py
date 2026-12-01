@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import time
 import uuid
@@ -44,6 +45,8 @@ class Vault:
         self.state = self.root / ".mentat"
         self.index = self.wiki / "index.md"
         self.log = self.wiki / "log.md"
+        self._written = None
+        self._ledger_appended = None
 
     # -- setup ---------------------------------------------------------
     def scaffold(self) -> list:
@@ -96,8 +99,16 @@ class Vault:
         """Text with a BOM dropped and CRLF line ends normalised to LF."""
         return path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
 
+    def _write(self, path: Path, text: str) -> None:
+        util.write_atomic(path, text)
+        if self._written is not None:
+            self._written[path] = text.encode("utf-8")
+
     def _index_add(self, section: str, link: str, summary: str, domain: str) -> None:
-        lines = self._read(self.index).split("\n")
+        text = self._read(self.index)
+        if re.search(rf"\[\[{re.escape(link)}(?:[#|][^\]]*)?\]\]", re.sub(r"`[^`\n]+`", "", text)):
+            return
+        lines = text.split("\n")
         entry = f"- [[{link}]]: {summary} ({domain})"
         head = next((i for i, l in enumerate(lines) if l.strip() == f"## {section}"), None)
         if head is None:
@@ -106,35 +117,31 @@ class Vault:
             end = next((i for i in range(head + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
             body = [l for l in lines[head + 1:end] if l.strip() != NONE_YET]
             items = [i for i, l in enumerate(body) if l.startswith("- [[")]
-            matches = [i for i in items if body[i].startswith(f"- [[{link}]]")]
-            if len(matches) == 1:
-                return
-            if matches:
-                for i in reversed(matches[1:]):
-                    del body[i]
-            else:
-                at = items[-1] + 1 if items else 0
-                body.insert(at, entry)
+            at = items[-1] + 1 if items else 0
+            body.insert(at, entry)
             while body and body[0].strip() == "":
                 body.pop(0)
             while body and body[-1].strip() == "":
                 body.pop()
             lines[head + 1:end] = [""] + body + [""]
-        util.write_atomic(self.index, "\n".join(lines))
+        self._write(self.index, "\n".join(lines))
 
     def append_log(self, kind: str, title: str, note: str = "") -> None:
         text = self._read(self.log).rstrip("\n")
         text += f"\n\n## [{util.today()}] {kind} | {title}\n"
         if note:
             text += note.strip() + "\n"
-        util.write_atomic(self.log, text)
+        self._write(self.log, text)
 
     # -- feedback ledger and pending proposals --------------------------
     def record(self, **event) -> None:
         event = {"ts": int(time.time()), "date": util.today(), **event}
         self.state.mkdir(parents=True, exist_ok=True)
-        with open(self.state / "feedback.jsonl", "a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+        with open(self.state / "feedback.jsonl", "ab") as f:
+            f.write(line)
+        if self._ledger_appended is not None:
+            self._ledger_appended.extend(line)
 
     def events(self) -> list:
         p = self.state / "feedback.jsonl"
@@ -151,35 +158,72 @@ class Vault:
 
     @contextlib.contextmanager
     def _rollback_on_error(self, *paths):
-        """Under the writer lock, undo text replacements and appended feedback on failure."""
+        """Under the writer lock, undo raw-byte replacements and appended feedback on failure."""
         originals = {}
         for path in paths:
             try:
-                with path.open(encoding="utf-8", newline="") as f:
-                    originals[path] = f.read()
+                originals[path] = path.read_bytes()
             except FileNotFoundError:
                 originals[path] = None
-            except UnicodeDecodeError as e:
-                raise VaultError(f"re-save {path.name} as UTF-8 before updating it") from e
         ledger = self.state / "feedback.jsonl"
         try:
             size = ledger.stat().st_size
         except FileNotFoundError:
             size = None
+        written = {}
+        appended = bytearray()
+        prev_written, prev_ledger = self._written, self._ledger_appended
+        self._written, self._ledger_appended = written, appended
         try:
             yield
-        except BaseException:
+        except BaseException as exc:
+            conflicts = []
             for path, original in originals.items():
-                if original is None:
+                if path not in written:
+                    continue
+                try:
+                    current = path.read_bytes()
+                except FileNotFoundError:
+                    current = None
+                if current != written[path]:
+                    conflicts.append(path)
+                elif original is None:
                     path.unlink(missing_ok=True)
-                elif not path.exists() or path.read_bytes() != original.encode("utf-8"):
-                    util.write_atomic(path, original)
-            if size is None:
-                ledger.unlink(missing_ok=True)
-            elif ledger.stat().st_size != size:
-                with ledger.open("r+b") as f:
-                    f.truncate(size)
+                elif current != original:
+                    util.write_atomic_bytes(path, original)
+            if appended:
+                try:
+                    if size is None:
+                        if ledger.read_bytes() == bytes(appended):
+                            ledger.unlink(missing_ok=True)
+                        else:
+                            conflicts.append(ledger)
+                    else:
+                        with ledger.open("r+b") as f:
+                            f.seek(0, os.SEEK_END)
+                            if f.tell() == size + len(appended):
+                                f.seek(size)
+                                if f.read(len(appended)) == bytes(appended):
+                                    f.truncate(size)
+                                else:
+                                    conflicts.append(ledger)
+                            else:
+                                conflicts.append(ledger)
+                except FileNotFoundError:
+                    conflicts.append(ledger)
+            if conflicts:
+                names = []
+                for p in conflicts:
+                    try:
+                        names.append(p.relative_to(self.root).as_posix())
+                    except ValueError:
+                        names.append(p.name)
+                raise VaultError(
+                    f"rollback left modified file(s) untouched: {', '.join(names)}; check manually"
+                ) from exc
             raise
+        finally:
+            self._written, self._ledger_appended = prev_written, prev_ledger
 
     OUTCOMES = ("kept", "edited", "rejected", "ignored")
     _QUOTES = "\"'`\u201c\u201d\u2018\u2019\u00ab\u00bb"
@@ -240,7 +284,7 @@ class Vault:
                 and (max_age_hours is None or self._age(p, now) < max_age_hours * 3600)]
 
     def _set_pending(self, items: list) -> None:
-        util.write_atomic(self.state / "pending.json", json.dumps(items, ensure_ascii=False))
+        self._write(self.state / "pending.json", json.dumps(items, ensure_ascii=False))
 
     def _expiry_hours(self) -> float:
         from . import policy
@@ -258,7 +302,7 @@ class Vault:
         """Reconcile pending proposals with the ledger and expire unanswered ones."""
         if not (self.state / "pending.json").exists():
             return 0
-        with util.lock(self.state):
+        with util.lock(self.state, timeout=0.5):
             _, _, removed = self._prepare(now=now)
             return removed
 
@@ -398,13 +442,23 @@ class Vault:
                 try:
                     util.write_atomic(path, page)
                     self._index_add(SECTION[type_], slug, summary, domain)
-                    outcome = "edited" if edited or (proposal_title is not None and hit) else "kept"
+                    outcome = "edited" if edited or (
+                        proposal_title is not None and hit
+                        and self.title_key(proposal_title) != self.title_key(title)
+                    ) else "kept"
                     self._answer(items, hit, type_, title, outcome,
                                  auto=bool(auto), domain=domain, project=project)
                 except BaseException:
                     path.unlink(missing_ok=True)
                     raise
         return path
+
+    @staticmethod
+    def _same_file(a: Path, b: Path) -> bool:
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            return False
 
     def _unique_slug(self, type_: str, title: str):
         """Reserve a filename unique across the wiki, since Obsidian resolves [[name]] by name. The same
@@ -416,14 +470,24 @@ class Vault:
             slug = base if n == 1 else f"{base[:56]}-{n}"
             hits = list(self.wiki.rglob(f"{slug}.md"))
             path = folder / f"{slug}.md"
-            if not os.path.lexists(path) and not hits:
+            try:
+                st = os.lstat(path)
+            except OSError:
+                st = None
+            if st is None and not hits:
                 try:
                     with path.open("x", encoding="utf-8"):
                         pass
                 except FileExistsError:
                     continue
                 return slug, path
-            for h in hits:
+            if (st is not None and stat.S_ISREG(st.st_mode) and st.st_size == 0
+                    and not any(not self._same_file(h, path) for h in hits)):
+                return slug, path
+            candidates = list(hits)
+            if st is not None and path not in candidates:
+                candidates.append(path)
+            for h in candidates:
                 if h.parent != folder or not h.is_file():
                     continue
                 m = re.search(r"^#\s+(.+)$", h.read_text(encoding="utf-8-sig", errors="replace"), re.M)
@@ -508,7 +572,7 @@ class Vault:
                 body = self._decisions_template(d.name)
             items, hit, _ = self._prepare("decision", () if auto else (title, decision), capture=True)
             with self._rollback_on_error(path, self.state / "pending.json"):
-                util.write_atomic(path, body.rstrip("\n") + "\n" + row + "\n")
+                self._write(path, body.rstrip("\n") + "\n" + row + "\n")
                 self._answer(items, hit, "decision", name, "edited" if edited else "kept",
                              project=project, auto=bool(auto))
 
@@ -530,12 +594,12 @@ class Vault:
         with util.lock(self.state), self._rollback_on_error(*paths):
             if not self.log.is_file():
                 raise VaultError("missing wiki/log.md")
-            util.write_atomic(d / "status.md", head(f"Current status of {slug}") + (
+            self._write(d / "status.md", head(f"Current status of {slug}") + (
                 f"# {slug}: status\n\n## Where we left off\n{where.strip()}\n\n## Next step\n{nxt}\n"
                 f"See [[projects/{slug}/decisions]] and [[projects/{slug}/open-threads]].\n"))
             if threads is not None:
                 items = "".join(f"- [ ] {x.strip()}\n" for x in threads) or "- [ ] \n"
-                util.write_atomic(d / "open-threads.md", head(f"Open questions and next steps for {slug}") + (
+                self._write(d / "open-threads.md", head(f"Open questions and next steps for {slug}") + (
                     f"# {slug}: open threads\n\nRewrite as threads open and close. Keep under ~300 words.\n\n{items}"))
             self.append_log("session", f"{slug}: wrap", where.strip().split("\n")[0][:200])
             self.record(type="wrap", title=slug, outcome="kept", project=slug)
@@ -567,7 +631,7 @@ class Vault:
                         "path) and what happened. Failures count.\n")
             stamp = time.strftime("%Y-%m-%d %H:%M")
             with self._rollback_on_error(p):
-                util.write_atomic(p, body + f"\n- {stamp} [{result}] {text}\n")
+                self._write(p, body + f"\n- {stamp} [{result}] {text}\n")
                 self.record(type="note", title=text[:60], outcome="kept", result=result, project=d.name)
         return p
 

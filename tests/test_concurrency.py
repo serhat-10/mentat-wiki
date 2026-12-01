@@ -60,7 +60,7 @@ class TestConcurrentStores(unittest.TestCase):
 
     def test_held_store_locks_skip_updates(self):
         for name, record in self.hook_updates():
-            with self.subTest(name=name), util.lock(self.root / (name + ".lock")):
+            with self.subTest(name=name), util.lock(self.root / "locks" / Path(name).stem):
                 start = time.monotonic()
                 record()
                 self.assertLess(time.monotonic() - start, 1)
