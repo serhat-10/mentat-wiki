@@ -30,6 +30,68 @@ class TestReviewFixes(Base):
         self.assertFalse(page.exists())
         self.assertEqual(self.v.events(), [])
 
+    def fail_after_answer(self, edit=None):
+        """An `_answer` that records the outcome, runs `edit`, then fails like a late disk error."""
+        answer = self.v._answer
+
+        def fail(*args, **kwargs):
+            answer(*args, **kwargs)
+            self.assertEqual(self.v.pending(), [])
+            self.assertEqual(len(self.v.events()), 1)
+            if edit:
+                edit()
+            raise OSError("late failure")
+        return fail
+
+    def test_keep_rollback_keeps_externally_rewritten_page(self):
+        page = self.v.wiki / "ideas" / "cache.md"
+        edited = b"# Cache\n\nSaved by an editor while keep was running.\n"
+        self.v.propose("idea", "Cache")
+        pending, index = self.v.pending(), self.v.index.read_bytes()
+        fail = self.fail_after_answer(lambda: page.write_bytes(edited))
+        with patch.object(self.v, "_answer", fail), \
+                self.assertRaisesRegex(VaultError, r"untouched: wiki/ideas/cache\.md") as caught:
+            self.v.keep("idea", "Cache", "Summary")
+        self.assertEqual(str(caught.exception.__cause__), "late failure")
+        self.assertEqual(page.read_bytes(), edited)
+        self.assertEqual(self.v.index.read_bytes(), index)
+        self.assertEqual(self.v.pending(), pending)
+        self.assertEqual(self.v.events(), [])
+
+    def test_keep_rollback_restores_reused_reservation(self):
+        page = self.v.wiki / "ideas" / "cache.md"
+        page.touch()
+        with patch.object(self.v, "_answer", self.fail_after_answer()), \
+                self.assertRaisesRegex(OSError, "late failure"):
+            self.v.keep("idea", "Cache", "Summary")
+        self.assertEqual(page.read_bytes(), b"")
+        with patch.object(util, "write_atomic_bytes", side_effect=OSError("disk full")), \
+                self.assertRaisesRegex(OSError, "disk full"):
+            self.v.keep("idea", "Fresh", "Summary")
+        self.assertFalse((self.v.wiki / "ideas" / "fresh.md").exists())
+
+    def test_rollback_continues_after_failed_restore(self):
+        page = self.v.wiki / "ideas" / "cache.md"
+        self.v.propose("idea", "Cache")
+        pending = (self.v.state / "pending.json").read_bytes()
+        index = self.v.index.read_bytes()
+        atomic = util.write_atomic_bytes
+
+        def locked_index(path, data, **kwargs):
+            if path == self.v.index and data == index:  # only the restoration of index.md
+                raise PermissionError(13, "Access is denied", str(path))
+            atomic(path, data, **kwargs)
+
+        with patch.object(self.v, "_answer", self.fail_after_answer()), \
+                patch.object(util, "write_atomic_bytes", locked_index), \
+                self.assertRaisesRegex(VaultError, r"could not restore: wiki/index\.md") as caught:
+            self.v.keep("idea", "Cache", "Summary")
+        self.assertEqual(str(caught.exception.__cause__), "late failure")
+        self.assertIn(b"[[cache]]", self.v.index.read_bytes())
+        self.assertEqual((self.v.state / "pending.json").read_bytes(), pending)
+        self.assertEqual(self.v.events(), [])
+        self.assertFalse(page.exists())
+
     def test_wrap_restores_and_replaces_legacy_bytes(self):
         folder = self.v.register_project("my-app")
         paths = [folder / name for name in ("status.md", "open-threads.md")]

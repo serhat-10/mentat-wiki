@@ -344,6 +344,29 @@ class InstallerTests(unittest.TestCase):
             self.cli("install")
         self.assertEqual(list(self.base.iterdir()), [])
 
+    def test_prompt_at_end_of_input_writes_nothing(self):
+        class EmptyTerminal(io.StringIO):  # a terminal that is already at end of input
+            def isatty(self):
+                return True
+
+        with patch.object(sys, "stdin", EmptyTerminal("")):
+            out = self.cli("install")  # exits 0, like answering "no"
+        self.assertIn("Nothing was changed", out)
+        self.assertIn("Re-run with --yes", out)
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_install_with_null_stdin_has_no_traceback(self):
+        # Windows reports NUL as a terminal, so the prompt is reached and reads end of input there.
+        with open(os.devnull) as null:
+            code = 0 if null.isatty() else 1
+        result = subprocess.run([sys.executable, "-m", "mentat_wiki", "install", "claude",
+                                 "--claude-dir", str(self.root)],
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertIn(b"--yes", result.stderr)
+        self.assertEqual(list(self.base.iterdir()), [])
+
     def test_failure_rolls_back_install(self):
         original = '{"theme":"dark"}'
         util.write_atomic(self.settings, original)
