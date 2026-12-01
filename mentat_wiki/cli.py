@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -30,24 +31,43 @@ def _project(args, v: Vault = None) -> str:
     return util.slugify(name)
 
 
+_BOMS = ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+
+
+def _decode_stdin(data) -> str:
+    """Stdin bytes by BOM (UTF-8, UTF-16 LE/BE), else strict UTF-8. Windows shells may send UTF-16
+    or a legacy codepage; refuse those instead of storing damaged text. Line ends become LF."""
+    text = data
+    if isinstance(data, bytes):
+        bom, encoding = next(((b, e) for b, e in _BOMS if data.startswith(b)), (b"", "utf-8"))
+        try:
+            text = data[len(bom):].decode(encoding)
+        except UnicodeDecodeError:
+            text = None
+    if text is None or "\x00" in text:
+        raise VaultError("--body -: stdin is not UTF-8 text; send the body as UTF-8 and retry")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _body(args) -> str:
     if args.body == "-":
-        return sys.stdin.read()
+        raw = getattr(sys.stdin, "buffer", None)  # bytes, so the encoding is ours to check
+        return _decode_stdin(raw.read() if raw is not None else sys.stdin.read())
     return args.body or ""
 
 
 def cmd_config(a):
-    cfg = config.load()
-    if a.vault:
-        root = Path(a.vault).expanduser().resolve()
-        cfg["vault"] = str(root)
-    if a.command is not None:
-        if a.command.strip():
-            cfg["command"] = a.command.strip()
-        else:
-            cfg.pop("command", None)
     if a.vault or a.command is not None:
-        config.save(cfg)
+        with config.edit() as cfg:
+            if a.vault:
+                cfg["vault"] = str(Path(a.vault).expanduser().resolve())
+            if a.command is not None:
+                if a.command.strip():
+                    cfg["command"] = a.command.strip()
+                else:
+                    cfg.pop("command", None)
+    else:
+        cfg = config.load()
     print(f"vault: {cfg.get('vault', '(not set)')}")
     print(f"command: {config.command()}")
 
@@ -63,11 +83,11 @@ def cmd_init(a):
             print(f"  {rel}")
     else:
         print("vault already initialised, nothing created")
-    cfg = config.load()
-    old = cfg.get("vault")
+    with config.edit() as cfg:  # check and set in one locked transaction
+        old = cfg.get("vault")
+        if not old:
+            cfg["vault"] = str(v.root)
     if not old:
-        cfg["vault"] = str(v.root)
-        config.save(cfg)
         print(f"config vault set to {v.root}")
     elif util.path_key(old) != util.path_key(v.root):
         new = f'"{v.root}"' if " " in str(v.root) else str(v.root)
@@ -108,7 +128,8 @@ def cmd_keep(a):
     project = getattr(a, "project", None) or config.project_for(os.getcwd())
     path = v.keep(a.type, a.title, a.summary, _body(a), domain=a.domain,
                   project=util.slugify(project) if project else None, origin=util.default_origin(a.origin),
-                  auto=a.auto, value=a.value, effort=a.effort, est_days=a.est_days, edited=a.edited)
+                  auto=a.auto, value=a.value, effort=a.effort, est_days=a.est_days, edited=a.edited,
+                  proposal_title=a.proposal_title)
     print(f"kept {path.relative_to(v.root).as_posix()}")
 
 
@@ -193,7 +214,8 @@ PROTOCOL = (
     "\"<title>\"`, then ask ONE line: Keep as <type> \"<title>\"? "
     "Yes: decision -> `{cmd} decide --title \"<title>\" --decision ... --why ... --rejected ...`; "
     "other types -> `{cmd} keep --type <type> --title \"<title>\" ...` (the /keep skill in Claude Code). "
-    "Add `--edited` when the user changed it. "
+    "Add `--edited` when the user changed it. If they changed a keep's title, pass the new `--title` plus "
+    "`--proposal-title \"<proposed title>\"`. "
     "No: `{cmd} feedback --type <type> --title \"<title>\" --outcome rejected`. "
     "No answer: leave it; it expires as ignored. "
     "Follow the capture policy below (ask, auto, never). Never capture secrets or personal data. "
@@ -282,16 +304,27 @@ def _vault_folder_line(v: Vault, cwd) -> str:
     return ""
 
 
+def _live_session(folder) -> str:
+    """Id of the Claude Code session this command runs in, or '' in a plain terminal."""
+    for var in ("MENTAT_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"):
+        sid = checkpoint.clean_sid(os.environ.get(var, ""))
+        if sid:
+            return sid
+    return util.recorded_session(folder) if os.environ.get("CLAUDECODE") else ""
+
+
 def cmd_resume(a):
     folder = os.path.abspath(a.folder or os.getcwd())
     project = config.project_for(folder)
-    cp = checkpoint.latest(folder)
+    live = _live_session(folder)
+    cp = checkpoint.latest(folder, exclude=live or None)
+    skipped = [f"- Skipped the live session {live[:8]} (the one running this command)."] if live else []
     if not cp:
-        print(f"## Resume\nNo session checkpoint for {folder} in the last 7 days. "
-              "Try `claude --continue` or `claude --resume`.")
+        print("\n".join([f"## Resume\nNo session checkpoint for {folder} in the last 7 days. "
+                         "Try `claude --continue` or `claude --resume`."] + skipped))
         return
     out = [f"## Resume: {project or folder}",
-           f"- Last session: {cp['id']}, last active {checkpoint.stamp(cp['ts'])} ({cp['n']} prompts)"]
+           f"- Last session: {cp['id']}, last active {checkpoint.stamp(cp['ts'])} ({cp['n']} prompts)"] + skipped
     v = None
     try:
         v = _vault()
@@ -329,7 +362,6 @@ def cmd_resume(a):
 def cmd_context(a):
     data = _persist_session()
     current = checkpoint.clean_sid((data or {}).get("session_id"))
-    _sync_index()
     cwd = a.cwd or config.hook_cwd(data or {})
     cfg = config.load()
     if not isinstance(cfg, dict) or any(cfg.get(k) is not None and not isinstance(cfg[k], str)
@@ -339,13 +371,14 @@ def cmd_context(a):
     if not isinstance(project, str):
         project = None
     v = _vault()
+    vault_line = "" if project else _vault_folder_line(v, cwd)
+    if not project and not vault_line and not a.always:
+        return  # unregistered folder: no context, no index sync, no sweep, spend no tokens
+    _sync_index()
     try:  # housekeeping: a lock timeout (another session starting) must not cost this session its context
         v.sweep_expired()
     except (OSError, TimeoutError, ValueError, VaultError):
         pass
-    vault_line = "" if project else _vault_folder_line(v, cwd)
-    if not project and not vault_line and not a.always:
-        return  # unregistered folder: no context, spend no tokens
     parts = [protocol() + " Domains: " + ", ".join(v.domains()) + "."]
 
     def optional_text(path):
@@ -419,9 +452,11 @@ def build_parser():
     s.add_argument("--body", help="text, or - to read stdin")
     s.add_argument("--domain", help="a domain listed under ## Domains in the vault's CLAUDE.md")
     s.add_argument("--project")
-    s.add_argument("--origin", help="session:<id8>; defaults from $MENTAT_SESSION / $CLAUDE_SESSION_ID, else the capture time, session:YYYY-MM-DD-HHMM")
+    s.add_argument("--origin", help="session:<id8>; defaults from $MENTAT_SESSION / $CLAUDE_CODE_SESSION_ID, else the capture time, session:YYYY-MM-DD-HHMM")
     s.add_argument("--auto", action="store_true", help="captured without asking")
     s.add_argument("--edited", action="store_true", help="user changed the proposal before keeping")
+    s.add_argument("--proposal-title", dest="proposal_title",
+                   help="the title you proposed, when the user changed it (answers that proposal as edited)")
     s.add_argument("--value", type=int, default=3)
     s.add_argument("--effort", type=int, default=3)
     s.add_argument("--est-days", dest="est_days")
@@ -526,4 +561,7 @@ def main(argv=None):
         sys.exit(2)
     except OSError as e:
         print(f"mentat-wiki: file error: {e}", file=sys.stderr)
+        sys.exit(2)
+    except sqlite3.Error as e:  # backstop: search normally reports index trouble as VaultError
+        print(f"mentat-wiki: database error: {' '.join(str(e).split())}", file=sys.stderr)
         sys.exit(2)
