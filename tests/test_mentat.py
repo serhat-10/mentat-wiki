@@ -26,6 +26,8 @@ class Base(unittest.TestCase):
         os.environ["MENTAT_CONFIG"] = str(Path(self.tmp.name) / "config.json")
         os.environ.pop("MENTAT_VAULT", None)
         os.environ.pop("MENTAT_CMD", None)
+        for key in ("MENTAT_SESSION", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE"):
+            os.environ.pop(key, None)
         self.v = Vault(self.root)
         self.v.scaffold()
         config.save({"vault": str(self.root)})
@@ -452,7 +454,7 @@ class TestSessionState(Base):
 
     def setUp(self):
         super().setUp()
-        self._env = {k: os.environ.pop(k, None) for k in ("MENTAT_SESSION", "CLAUDE_SESSION_ID")}
+        self._env = {k: os.environ.pop(k, None) for k in ("MENTAT_SESSION", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")}
         self.sessions = Path(os.environ["MENTAT_CONFIG"]).parent / "sessions.json"
         self.cwd0 = os.getcwd()
         self.addCleanup(os.chdir, self.cwd0)
@@ -558,7 +560,7 @@ class TestSessionState(Base):
 class TestOrigin(Base):
     def setUp(self):
         super().setUp()
-        self._env = {k: os.environ.pop(k, None) for k in ("MENTAT_SESSION", "CLAUDE_SESSION_ID")}
+        self._env = {k: os.environ.pop(k, None) for k in ("MENTAT_SESSION", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")}
 
     def tearDown(self):
         for k, v in self._env.items():

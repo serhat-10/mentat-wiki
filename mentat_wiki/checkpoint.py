@@ -26,7 +26,7 @@ def clean_sid(value) -> str:
 def _load() -> dict:
     try:
         data = json.loads(_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -42,28 +42,30 @@ def record(data, now=None) -> None:
         now = time.time() if now is None else now
         cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and data.get("cwd") else os.getcwd()
         folder = util._cwd_key(cwd)
-        clean = {}
-        for f, sessions in _load().items():
-            if not isinstance(sessions, dict):
-                continue
-            kept = {k: v for k, v in sessions.items()
-                    if isinstance(v, dict) and isinstance(v.get("ts"), (int, float)) and 0 <= now - v["ts"] <= TTL}
-            if kept:
-                clean[f] = kept
-        sessions = clean.setdefault(folder, {})
-        prev = sessions.get(sid, {})
-        n = prev.get("n", 0)
-        entry = {"id": sid[:8], "ts": now, "n": (n if isinstance(n, int) else 0) + 1}
-        tp = data.get("transcript_path")
-        if isinstance(tp, str) and tp:
-            entry["tp"] = tp[:400]
-        elif prev.get("tp"):
-            entry["tp"] = prev["tp"]
-        sessions[sid] = entry
-        if len(sessions) > KEEP:
-            for k in sorted(sessions, key=lambda k: sessions[k]["ts"])[:len(sessions) - KEEP]:
-                del sessions[k]
-        util.write_atomic(_path(), json.dumps(clean))
+        path = _path()
+        with util.lock(path.with_name(path.name + ".lock"), timeout=util._HOOK_LOCK_TIMEOUT):
+            clean = {}
+            for f, sessions in _load().items():
+                if not isinstance(sessions, dict):
+                    continue
+                kept = {k: v for k, v in sessions.items()
+                        if isinstance(v, dict) and isinstance(v.get("ts"), (int, float)) and 0 <= now - v["ts"] <= TTL}
+                if kept:
+                    clean[f] = kept
+            sessions = clean.setdefault(folder, {})
+            prev = sessions.get(sid, {})
+            n = prev.get("n", 0)
+            entry = {"id": sid[:8], "ts": now, "n": (n if isinstance(n, int) else 0) + 1}
+            tp = data.get("transcript_path")
+            if isinstance(tp, str) and tp:
+                entry["tp"] = tp[:400]
+            elif prev.get("tp"):
+                entry["tp"] = prev["tp"]
+            sessions[sid] = entry
+            if len(sessions) > KEEP:
+                for k in sorted(sessions, key=lambda k: sessions[k]["ts"])[:len(sessions) - KEEP]:
+                    del sessions[k]
+            util.write_atomic(path, json.dumps(clean), retry_seconds=util._HOOK_RETRY_SECONDS)
     except Exception:
         pass
 
@@ -83,7 +85,7 @@ def latest(cwd=None, exclude=None, now=None):
             for sid, e in sessions.items():
                 if not isinstance(e, dict) or not isinstance(e.get("ts"), (int, float)):
                     continue
-                if not 0 <= now - e["ts"] <= TTL or (exclude and sid == exclude):
+                if not 0 <= now - e["ts"] <= TTL or (exclude and exclude in (sid, e.get("id"), sid[:8])):
                     continue
                 key = (len(folder), e["ts"])
                 if best is None or key > best[0]:

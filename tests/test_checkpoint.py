@@ -83,6 +83,14 @@ class TestCheckpoint(CheckpointBase):
         self.assertEqual(checkpoint.latest(sub)["sid"], SID_B)
         self.assertIsNone(checkpoint.latest(self.work.parent / "other"))
 
+    def test_exclude_by_prefix_or_stored_id(self):
+        sessions = {SID_A: {"id": SID_A[:8], "ts": 1},
+                    "abcd1234-long": {"id": "stored01", "ts": 2}}
+        self.store.write_text(json.dumps({util.path_key(self.work): sessions}), encoding="utf-8")
+        for exclude in ("abcd1234", "stored01", "abcd1234-long"):
+            with self.subTest(exclude=exclude):
+                self.assertEqual(checkpoint.latest(self.work, exclude=exclude, now=3)["sid"], SID_A)
+
     def test_resume_reports_unwrapped_then_wrapped(self):
         self._prompt(SID_A)
         code, out, _ = self.run_cli("resume", "--folder", str(self.work))
