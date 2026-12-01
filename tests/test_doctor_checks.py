@@ -83,8 +83,9 @@ class TestPageWithoutFrontmatter(DoctorBase):
 
     def test_field_checks_are_skipped(self):
         self.write_page("ideas/bare-idea.md", "# Bare idea\n\nJust text.\n")
-        errs = [m for m in self.errors() if m.startswith("wiki/ideas/bare-idea.md")]
-        self.assertEqual(errs, ["wiki/ideas/bare-idea.md: no frontmatter"])
+        # Every finding for the page, at every severity: a wrong `missing summary` warning fails too.
+        issues = [i for i in doctor.run(self.v) if i[1].startswith("wiki/ideas/bare-idea.md:")]
+        self.assertEqual(issues, [("error", "wiki/ideas/bare-idea.md: no frontmatter")])
 
     def test_cli_exit_code_still_one(self):
         self.write_page("thoughts/loose-note.md", f"# Loose\n\n{FAKE_KEY}\n")

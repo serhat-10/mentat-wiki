@@ -2,6 +2,7 @@
 import io
 import os
 import sqlite3
+import stat
 import tempfile
 import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
@@ -17,13 +18,14 @@ _real_connect = sqlite3.connect
 
 
 class _Conn:
-    """A real connection that records close() and can fail its statements on demand."""
+    """A real connection that records close() and can fail its statements on demand
+    (all of them, or only those for which when(sql) is true)."""
 
-    def __init__(self, real, fail=None):
-        self.real, self.fail, self.closed = real, fail, False
+    def __init__(self, real, fail=None, when=None):
+        self.real, self.fail, self.when, self.closed = real, fail, when, False
 
     def execute(self, sql, *args):
-        if self.fail is not None:
+        if self.fail is not None and (self.when is None or self.when(sql)):
             raise self.fail
         return self.real.execute(sql, *args)
 
@@ -87,9 +89,9 @@ class TestSearchRecovery(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(db.execute("SELECT count(*) FROM seen").fetchone()[0], 2)
 
-    def tracked(self, fail=None):
+    def tracked(self, fail=None, when=None):
         def connect(*a, **k):
-            c = _Conn(_real_connect(*a, **k), fail)
+            c = _Conn(_real_connect(*a, **k), fail, when)
             self.conns.append(c)
             return c
         return patch.object(search.sqlite3, "connect", side_effect=connect)
@@ -160,6 +162,139 @@ class TestSearchRecovery(unittest.TestCase):
                 search.find(self.v, "zebra")
         self.assertIn("locked", str(cm.exception))
         self.assertEqual(self.idx.read_bytes(), before)
+
+    # -- only confirmed corruption deletes the cache (B1) -----------------
+    def test_io_readonly_and_full_errors_during_sync_keep_the_cache(self):
+        search.sync(self.v)
+        self.v.keep("thought", "Fresh stripe idea", "A page the index has not seen yet", "b")
+        before = self.idx.read_bytes()
+        writes = lambda sql: sql.lstrip().upper().startswith(("INSERT", "DELETE"))  # noqa: E731
+        for message in ("disk I/O error", "attempt to write a readonly database",
+                        "database or disk is full"):
+            with self.subTest(message=message):
+                with self.tracked(fail=sqlite3.OperationalError(message), when=writes), \
+                        patch.object(search, "_discard", wraps=search._discard) as discard:
+                    for call in (lambda: search.sync(self.v), lambda: search.find(self.v, "zebra"),
+                                 lambda: search.ideas(self.v)):
+                        with self.assertRaises(VaultError) as cm:
+                            call()
+                        msg = str(cm.exception)
+                        self.assertIn(str(self.idx), msg)
+                        self.assertIn(message, msg)
+                        self.assertIn("not deleted", msg)
+                        self.assertNotIn("damaged", msg)
+                        self.assertNotIn("\n", msg)
+                    code, out, err = self.run_cli("find", "zebra")
+                discard.assert_not_called()
+                self.assertEqual(code, 2)
+                self.assertIn(str(self.idx), err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(len(err.strip().splitlines()), 1)
+                self.assertEqual(self.idx.read_bytes(), before)
+                self.assertFalse((self.v.state / "locks").exists())  # no recovery was attempted
+        self.assertTrue(self.conns and all(c.closed for c in self.conns))
+
+    def test_real_readonly_file_is_vault_error_and_kept(self):
+        search.sync(self.v)
+        self.v.keep("thought", "Fresh stripe idea", "A page the index has not seen yet", "b")
+        before = self.idx.read_bytes()
+        os.chmod(self.idx, stat.S_IREAD)
+        self.addCleanup(os.chmod, self.idx, stat.S_IREAD | stat.S_IWRITE)
+        if os.access(self.idx, os.W_OK):
+            self.skipTest("the file stays writable after chmod (running as root?)")
+        with self.assertRaises(VaultError) as cm:
+            search.sync(self.v)  # a real SQLITE_READONLY error, with its result code on 3.11+
+        self.assertIn(str(self.idx), str(cm.exception))
+        self.assertNotIn("damaged", str(cm.exception))
+        self.assertTrue(self.idx.exists())
+        self.assertEqual(self.idx.read_bytes(), before)
+
+    def test_corruption_is_confirmed_by_result_code_or_message(self):
+        def err(message, code=None):
+            e = sqlite3.DatabaseError(message)
+            if code is not None:
+                e.sqlite_errorcode = code
+            return e
+        corrupt = [err("file is not a database"), err("database disk image is malformed"),
+                   err("malformed database schema (pages) - near x"),
+                   err("anything", 11), err("anything", 26), err("anything", 267)]  # 267: CORRUPT_VTAB
+        healthy = [err("disk I/O error"), err("attempt to write a readonly database"),
+                   err("database or disk is full"), err("unable to open database file"),
+                   err("database disk image is malformed", 10),  # the code wins: SQLITE_IOERR
+                   err("file is not a database", 8)]             # SQLITE_READONLY
+        for e in corrupt:
+            self.assertTrue(search._corrupt(e), (str(e), getattr(e, "sqlite_errorcode", None)))
+        for e in healthy:
+            self.assertFalse(search._corrupt(e), (str(e), getattr(e, "sqlite_errorcode", None)))
+
+    def test_real_errors_from_damaged_files_count_as_corruption(self):
+        self.corrupt()
+        with self.assertRaises(sqlite3.DatabaseError) as cm:
+            with closing(_real_connect(self.idx)) as db:
+                db.execute("SELECT 1 FROM sqlite_master").fetchall()
+        self.assertTrue(search._corrupt(cm.exception))
+        self.idx.unlink()
+        self.damage_fts_index()
+        with self.assertRaises(sqlite3.DatabaseError) as cm:
+            with closing(_real_connect(self.idx)) as db:
+                db.execute("SELECT path FROM pages WHERE pages MATCH ?", ('"zebra"*',)).fetchall()
+        self.assertTrue(search._corrupt(cm.exception))
+
+    def test_not_a_database_still_rebuilds_exactly_once(self):
+        self.corrupt()
+        with patch.object(search, "_discard", wraps=search._discard) as discard:
+            self.assertEqual(self.titles(search.find(self.v, "zebra")), ["Zebra crossing paint"])
+            self.assertEqual(discard.call_count, 1)
+            self.assert_valid_index()
+            self.assertEqual(self.titles(search.find(self.v, "zebra")), ["Zebra crossing paint"])
+            self.assertEqual(discard.call_count, 1)  # a healthy cache is never deleted again
+        self.assertFalse((self.v.state / "locks" / "search" / "lock").exists())  # lock released
+
+    # -- recovery is serialized (B2) ---------------------------------------
+    def hold_recovery_lock(self):
+        lock = self.v.state / "locks" / "search" / "lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("held by another mentat-wiki process\n", encoding="utf-8")
+        return lock
+
+    def test_waiting_process_uses_cache_rebuilt_by_lock_holder(self):
+        search.sync(self.v)
+        healthy = self.idx.read_bytes()
+        self.corrupt()
+        lock = self.hold_recovery_lock()
+        waits = []
+
+        def other_holder_finishes(seconds):
+            # Deterministic stand-in for the other process: while we wait for the lock,
+            # it finishes its rebuild and releases the lock.
+            waits.append(seconds)
+            if lock.exists():
+                self.idx.write_bytes(healthy)
+                lock.unlink()
+
+        with patch("mentat_wiki.util.time.sleep", side_effect=other_holder_finishes), \
+                patch.object(search, "_discard", wraps=search._discard) as discard:
+            rows = search.find(self.v, "zebra")
+        self.assertTrue(waits)  # it did wait for the holder
+        discard.assert_not_called()
+        self.assertEqual(self.titles(rows), ["Zebra crossing paint"])
+        self.assertEqual(self.idx.read_bytes(), healthy)  # the rebuilt cache was used, not replaced
+        self.assertFalse(lock.exists())
+
+    def test_recovery_lock_timeout_is_vault_error_and_deletes_nothing(self):
+        self.corrupt()
+        lock = self.hold_recovery_lock()
+        with patch.object(search, "RECOVERY_LOCK_TIMEOUT", 0.05), \
+                patch.object(search, "_discard", wraps=search._discard) as discard:
+            with self.assertRaises(VaultError) as cm:
+                search.find(self.v, "zebra")
+        msg = str(cm.exception)
+        self.assertIn(str(self.idx), msg)
+        self.assertIn("another process", msg)
+        self.assertNotIn("\n", msg)
+        discard.assert_not_called()
+        self.assertEqual(self.idx.read_bytes(), GARBAGE)
+        self.assertTrue(lock.exists())  # the other holder's lock is left alone
 
     # -- read-only path (hooks) ----------------------------------------
     def test_read_only_path_leaves_garbage_cache_untouched(self):

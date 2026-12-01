@@ -1,11 +1,12 @@
 """Local full-text search (SQLite FTS5). Returns titles and summaries, not page bodies.
 
 .mentat/index.db is a disposable cache built from the vault pages. Paths that may write (sync, find,
-ideas) delete a damaged cache and rebuild it once. The read-only path (find with sync=False, used by
+ideas) delete a cache that SQLite reports as corrupt and rebuild it once, under a short lock; every
+other database error leaves the file alone. The read-only path (find with sync=False, used by
 hooks) never writes, never deletes and never raises."""
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 
 from . import util
 from .vault import Vault, VaultError
@@ -14,6 +15,13 @@ _COLS = "path UNINDEXED, type UNINDEXED, domain UNINDEXED, value UNINDEXED, effo
         "idea_status UNINDEXED, title, summary, body"
 
 NO_FTS5 = "search needs SQLite with the FTS5 extension, and this Python's sqlite3 module does not have it"
+
+# SQLITE_CORRUPT and SQLITE_NOTADB. Extended codes (SQLITE_CORRUPT_VTAB = 267) keep them in the low byte.
+_CORRUPT_CODES = (11, 26)
+_CORRUPT_MESSAGES = ("file is not a database", "database disk image is malformed", "malformed database schema")
+# Seconds to wait for another process that is rebuilding the cache. The session-start hook syncs too
+# and must stay well inside its 5 s limit.
+RECOVERY_LOCK_TIMEOUT = 2.0
 
 
 def _db(v: Vault) -> sqlite3.Connection:
@@ -53,33 +61,68 @@ def _locked(e: Exception) -> bool:
     return isinstance(e, sqlite3.OperationalError) and "locked" in str(e).lower()
 
 
+def _corrupt(e: Exception) -> bool:
+    """True only when SQLite confirms the file is damaged: the result code on Python 3.11+,
+    the message on older versions (or when the error carries no code)."""
+    code = getattr(e, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        return (code & 0xFF) in _CORRUPT_CODES
+    msg = str(e).lower()
+    return any(m in msg for m in _CORRUPT_MESSAGES)
+
+
+def _raise_unless_corrupt(e: Exception, path) -> None:
+    """Raise VaultError for every database error except confirmed corruption. Nothing is deleted."""
+    if _no_fts5(e):
+        raise VaultError(NO_FTS5) from e
+    if _locked(e):
+        raise VaultError(f"search index {path} is locked by another process; try again") from e
+    if not _corrupt(e):
+        detail = " ".join(str(e).split())
+        raise VaultError(f"search index {path} could not be used ({detail}); it was not deleted, "
+                         "check free disk space and file permissions, then retry") from e
+
+
 def _discard(path) -> None:
     """Delete the cache file and its journal siblings."""
     for suffix in ("", "-wal", "-shm", "-journal"):
         path.with_name(path.name + suffix).unlink(missing_ok=True)
 
 
+def _run(v: Vault, work):
+    with closing(_db(v)) as db:
+        return work(db)
+
+
 def _writable(v: Vault, work):
-    """Return work(db) on the writable index. A damaged cache is deleted and rebuilt once;
-    a second failure, a locked index or missing FTS5 raise VaultError."""
+    """Return work(db) on the writable index. Only a corrupt cache is deleted, and it is rebuilt once
+    while holding a short lock, so two processes never delete a cache the other just rebuilt. Any
+    other database error, a locked index, missing FTS5 or a failed rebuild raise VaultError."""
     path = v.state / "index.db"
-    for attempt in (1, 2):
+    try:
+        return _run(v, work)
+    except sqlite3.DatabaseError as e:  # OperationalError is a subclass
+        _raise_unless_corrupt(e, path)
+    with ExitStack() as stack:
         try:
-            with closing(_db(v)) as db:
-                return work(db)
-        except sqlite3.DatabaseError as e:  # OperationalError is a subclass
-            if _no_fts5(e):
-                raise VaultError(NO_FTS5) from e
-            if _locked(e):
-                raise VaultError(f"search index {path} is locked by another process; try again") from e
-            if attempt == 2:
-                raise VaultError(f"search index {path} is damaged and the rebuild failed ({e}); "
-                                 "it is a disposable cache, delete it and retry") from e
-            try:
-                _discard(path)
-            except OSError as oe:
-                raise VaultError(f"search index {path} is damaged and could not be deleted "
-                                 f"({oe.strerror or oe}); it is a disposable cache, delete it and retry") from e
+            stack.enter_context(util.lock(v.state / "locks" / "search", timeout=RECOVERY_LOCK_TIMEOUT))
+        except TimeoutError as e:
+            raise VaultError(f"search index {path} is being rebuilt by another process; try again") from e
+        try:
+            return _run(v, work)  # re-check: another process may have rebuilt it while we waited
+        except sqlite3.DatabaseError as e:
+            _raise_unless_corrupt(e, path)
+        try:
+            _discard(path)
+        except OSError as oe:
+            raise VaultError(f"search index {path} is damaged and could not be deleted "
+                             f"({oe.strerror or oe}); it is a disposable cache, delete it and retry") from oe
+        try:
+            return _run(v, work)
+        except sqlite3.DatabaseError as e:
+            _raise_unless_corrupt(e, path)
+            raise VaultError(f"search index {path} is damaged and the rebuild failed ({e}); "
+                             "it is a disposable cache, delete it and retry") from e
 
 
 def _title(body: str, fallback: str) -> str:
