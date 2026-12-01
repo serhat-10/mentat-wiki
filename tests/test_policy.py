@@ -66,7 +66,7 @@ def _snapshot(root: Path) -> dict:
 class TestPolicyParsing(Base):
     def test_missing_file_returns_defaults(self):
         pol = policy.load(self.v)
-        self.assertEqual(pol["min_proposals"], 20)
+        self.assertEqual(pol["min_proposals"], 10)
         self.assertEqual(pol["min_acceptance"], 0.9)
         self.assertEqual(pol["expiry_hours"], 24)
         for cat in ("decision", "idea", "thought", "concept", "output", "wrap", "debugging"):
@@ -76,7 +76,7 @@ class TestPolicyParsing(Base):
     def test_old_bullet_format_returns_defaults(self):
         (self.root / "core" / "capture-policy.md").write_text(OLD_BULLET_POLICY, encoding="utf-8")
         pol = policy.load(self.v)
-        self.assertEqual(pol["min_proposals"], 20)
+        self.assertEqual(pol["min_proposals"], 10)
         self.assertEqual(pol["min_acceptance"], 0.9)
         self.assertEqual(pol["expiry_hours"], 24)
         for cat in ("decision", "idea", "thought", "concept", "output", "wrap", "debugging"):
@@ -111,8 +111,17 @@ class TestPolicyParsing(Base):
         pol = policy.load(self.v)
         self.assertEqual(pol["levels"]["idea"], "ask")
         self.assertEqual(pol["levels"]["thought"], "never")
-        self.assertEqual(pol["min_proposals"], 20)
+        self.assertEqual(pol["min_proposals"], 10)
         self.assertIn("Invalid min_proposals", self.run_cli("policy")[1])
+
+    def test_default_min_proposals_is_10_and_warning_names_it(self):
+        self.assertEqual(policy.DEFAULTS["min_proposals"], 10)
+        self.v.scaffold()
+        self.assertEqual(policy.load(self.v)["min_proposals"], 10)
+        self.assertIn("Auto needs 10+ proposals", policy.render(policy.report(self.v), policy.load(self.v)))
+        p = self.root / policy.FILE
+        p.write_text(FROZEN_POLICY.replace("min_proposals: 20", "min_proposals: 0"), encoding="utf-8")
+        self.assertEqual(policy.load(self.v)["warning"], "Invalid min_proposals. Using the default of 10.")
 
 
 class TestOutcomesAndMatching(Base):

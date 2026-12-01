@@ -2,8 +2,8 @@
 type: entity
 summary: gpxkit is a fictional, small GPX reader: it streams points and smooths nothing.
 domain: engineering
-created: 2026-11-11
-updated: 2026-11-18
+created: 2026-11-19
+updated: 2026-11-26
 sources: [gpx-parsing-walkthrough]
 tags: [gpx, libraries]
 status: draft

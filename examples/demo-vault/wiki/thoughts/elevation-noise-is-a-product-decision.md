@@ -1,11 +1,11 @@
 ---
 type: thought
 domain: engineering
-created: 2026-11-21
-updated: 2026-11-21
+created: 2026-11-29
+updated: 2026-11-29
 summary: How much to smooth is a choice about the number shown, not a parsing detail.
 project: trailmap
-origin: session:2026-11-21-2205
+origin: session:2026-11-29-2205
 auto: false
 status: draft
 ---

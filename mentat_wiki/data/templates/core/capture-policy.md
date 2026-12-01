@@ -1,7 +1,7 @@
 ---
 type: policy
 summary: What the agent captures (ask, auto, never) and when a category may move to auto
-min_proposals: 20
+min_proposals: 10
 min_acceptance: 0.9
 expiry_hours: 24
 ---

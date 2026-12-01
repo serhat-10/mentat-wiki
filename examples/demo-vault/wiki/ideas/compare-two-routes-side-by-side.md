@@ -1,15 +1,15 @@
 ---
 type: idea
 domain: engineering
-created: 2026-11-22
-updated: 2026-11-22
+created: 2026-11-30
+updated: 2026-11-30
 summary: Show gain, distance and steepest kilometre for two GPX files in one table.
 value: 3
 effort: 4
 est_days: 3
 idea_status: parked
 project: trailmap
-origin: session:2026-11-22-2012
+origin: session:2026-11-30-2012
 auto: false
 status: draft
 ---

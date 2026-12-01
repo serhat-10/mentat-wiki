@@ -1,15 +1,15 @@
 ---
 type: idea
 domain: engineering
-created: 2026-11-18
-updated: 2026-11-18
+created: 2026-11-26
+updated: 2026-11-26
 summary: Hash the GPX file and reuse the parsed track so repeated profiles are instant.
 value: 4
 effort: 2
 est_days: 1
 idea_status: parked
 project: trailmap
-origin: session:2026-11-18-2107
+origin: session:2026-11-26-2107
 auto: false
 status: draft
 ---

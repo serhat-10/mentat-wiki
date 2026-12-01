@@ -37,6 +37,7 @@ where relevant `via`, `proposal`, `auto`, `domain`, `project`, `result`, and `aw
   `via: "explicit"` means you ran `keep` or `decide` directly (`keep --auto` also writes
   `outcome: "kept"` with `auto: true`, which `mentat-wiki policy` counts under `auto`).
 - **`edited`** — you changed the proposal before keeping it (via `keep --edited`, `decide --edited`,
+  `keep --title "<new title>" --proposal-title "<proposed title>"` when the title changed,
   or `feedback --outcome edited` followed by `keep`/`decide`). Even in the two-step flow, the
   proposal id ensures it is counted once.
 - **`rejected`** — you said no (`mentat-wiki feedback --type <type> --title "<title>" --outcome rejected`).
@@ -76,10 +77,10 @@ proposals count as proposed and not accepted: silence is not consent.
 
 ## Thresholds and suggestions
 
-Three frontmatter keys in `core/capture-policy.md` control suggestions and expiry:
+Three frontmatter keys in `core/capture-policy.md` control suggestions and expiry (defaults shown):
 
 ```yaml
-min_proposals: 20
+min_proposals: 10
 min_acceptance: 0.9
 expiry_hours: 24
 ```
@@ -100,18 +101,18 @@ Fictional counts after a few months of use; real output format:
 
 ```text
 category   level  proposed  kept  edited  rejected  ignored  explicit  auto  accepted
-decision   ask          18    18       0         0        0         2     0      100%
+decision   ask           8     8       0         0        0         2     0      100%
 idea       ask          24    20       2         1        1         3     0     91.6%
 thought    ask           9     5       0         4        0         0     0     55.5%
 ...
 
-Auto needs 20+ proposals with 90% or more accepted (kept or edited), and your approval. Unanswered proposals count as ignored after 24 h. Explicit and auto captures are not in the rate.
+Auto needs 10+ proposals with 90% or more accepted (kept or edited), and your approval. Unanswered proposals count as ignored after 24 h. Explicit and auto captures are not in the rate.
 
 Suggestions:
 - change `| idea | ask |` to `| idea | auto |` in core/capture-policy.md, with your approval
 ```
 
-Here `idea` has passed both thresholds; `decision` has a perfect rate but only 18 proposals.
+Here `idea` has passed both thresholds; `decision` has a perfect rate but only 8 proposals.
 
 ## Where proposals come from
 

@@ -13,7 +13,7 @@ LEVELS = ("ask", "auto", "never")
 OUTCOMES = ("kept", "edited", "rejected", "ignored")
 DEFAULT_LEVELS = {"decision": "ask", "idea": "ask", "thought": "ask", "concept": "ask", "output": "ask",
                   "wrap": "ask", "debugging": "ask", "chatter": "never"}
-DEFAULTS = {"min_proposals": 20, "min_acceptance": 0.9, "expiry_hours": 24}
+DEFAULTS = {"min_proposals": 10, "min_acceptance": 0.9, "expiry_hours": 24}
 DEMOTE_MIN = 3  # an auto category needs at least this many rejections or ignores before demotion
 RATE_EPSILON = 1e-12
 
@@ -62,7 +62,7 @@ def load(vault) -> dict:
                 raise ValueError
             out["min_proposals"] = minimum
         except (ValueError, TypeError):
-            out["warning"] = "Invalid min_proposals. Using the default of 20."
+            out["warning"] = f"Invalid min_proposals. Using the default of {DEFAULTS['min_proposals']}."
     out["min_acceptance"] = float(_number(meta.get("min_acceptance"), 0.9, 0, 1))
     out["expiry_hours"] = _number(meta.get("expiry_hours"), 24, 0.01, 24 * 366)
     out["levels"] = _levels(body)

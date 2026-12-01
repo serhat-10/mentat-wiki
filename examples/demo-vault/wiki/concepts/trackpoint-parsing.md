@@ -1,11 +1,11 @@
 ---
 type: concept
 domain: engineering
-created: 2026-11-03
-updated: 2026-11-04
+created: 2026-11-11
+updated: 2026-11-12
 summary: A GPX track is nested segments of trackpoints; elevation is optional on every point.
 project: trailmap
-origin: session:2026-11-03-1942
+origin: session:2026-11-11-1942
 auto: false
 status: draft
 ---

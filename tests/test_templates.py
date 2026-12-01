@@ -80,7 +80,7 @@ class TestScaffold(Base):
         self.v.scaffold()
         self.assertEqual(self.v.domains(), DEFAULT_DOMAINS)
         policy = templates.read("core/capture-policy.md")
-        for needle in ("min_proposals: 20", "min_acceptance: 0.9", "expiry_hours: 24",
+        for needle in ("min_proposals: 10", "min_acceptance: 0.9", "expiry_hours: 24",
                        "| Category | Policy | Notes |", "| chatter | never |"):
             self.assertIn(needle, policy)
 
@@ -88,6 +88,13 @@ class TestScaffold(Base):
         from mentat_wiki import util
         for rel in templates.names():
             self.assertEqual(util.privacy_scan(templates.read(rel)), [], rel)
+
+
+class TestSkills(unittest.TestCase):
+    def test_keep_and_wrap_answer_a_retitled_proposal(self):
+        for name in ("keep", "wrap"):
+            text = (PACKAGE / "data" / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn('--proposal-title "<proposed title>"', text, name)
 
 
 class TestDomains(Base):

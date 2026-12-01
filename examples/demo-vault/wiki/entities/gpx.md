@@ -2,8 +2,8 @@
 type: entity
 summary: GPX is the open XML format for GPS tracks, routes and waypoints.
 domain: engineering
-created: 2026-11-11
-updated: 2026-11-17
+created: 2026-11-19
+updated: 2026-11-25
 sources: [gpx-parsing-walkthrough]
 tags: [gpx, formats]
 status: stable

@@ -1,11 +1,11 @@
 ---
 type: concept
 domain: engineering
-created: 2026-11-07
-updated: 2026-11-08
+created: 2026-11-15
+updated: 2026-11-16
 summary: A moving average over a short window removes altitude jitter before gain is summed.
 project: trailmap
-origin: session:2026-11-07-1018
+origin: session:2026-11-15-1018
 auto: false
 status: draft
 ---

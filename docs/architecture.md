@@ -80,6 +80,9 @@ SQLite manages `index.db` itself. A
 second process waits up to 10 seconds, then exits with code 2. A lock older than 120 seconds is
 treated as crashed and removed, but only if its mtime did not change between checks. The Claude
 Code installer uses the same lock mechanism in the config folder during install and uninstall.
+Config writes (project registration, `config`, `init`) hold that config-folder lock across read
+and write. The checkpoint and session stores use their own short locks with a bounded retry, so
+hooks stay within their timeout.
 
 Pages, state JSON files (`pending.json`, `config.json`, `sessions.json`, `checkpoints.json`), and
 installer writes use `util.write_atomic`: a temporary file in the target folder followed by
@@ -91,7 +94,7 @@ never see a half-written file.
 Per machine, in `~/.mentat` (or the parent directory of `MENTAT_CONFIG` when set):
 `config.json` (vault path, command string, project map), `sessions.json` (session id per folder,
 24-hour TTL), `checkpoints.json` (7-day TTL, five most recent sessions per folder),
-`install-claude.json` (installer manifest), and `lock` during install or uninstall.
+`install-claude.json` (installer manifest), and `lock` during install, uninstall and config writes.
 
 In the vault, `<vault>/.mentat`: `feedback.jsonl` (append-only ledger), `pending.json` (active
 proposals, default 24-hour expiry), `index.db` (SQLite FTS5 index), and `lock` during a write.

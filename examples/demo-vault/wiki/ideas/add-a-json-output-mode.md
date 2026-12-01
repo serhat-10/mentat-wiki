@@ -1,15 +1,15 @@
 ---
 type: idea
 domain: engineering
-created: 2026-11-18
-updated: 2026-11-19
+created: 2026-11-26
+updated: 2026-11-27
 summary: Emit the profile as JSON so another tool can plot it without parsing text.
 value: 3
 effort: 2
 est_days: 1
 idea_status: parked
 project: trailmap
-origin: session:2026-11-18-2131
+origin: session:2026-11-26-2131
 auto: false
 status: draft
 ---

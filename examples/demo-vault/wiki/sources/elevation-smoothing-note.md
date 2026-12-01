@@ -2,8 +2,8 @@
 type: source
 summary: Why raw GPS altitude inflates gain, and how a window plus a threshold fixes it.
 domain: engineering
-created: 2026-11-06
-updated: 2026-11-07
+created: 2026-11-14
+updated: 2026-11-15
 sources: []
 tags: [gpx, elevation, smoothing]
 quality: tertiary

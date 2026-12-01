@@ -5,7 +5,47 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.1.0 - Unreleased
+## 0.1.1 - 2026-12-01
+
+### Fixed
+
+- `resume` no longer reports the live session as the last session.
+- `keep --proposal-title "<proposed title>"` links a capture whose title you changed to its
+  proposal, so the proposal is answered as edited; the status line counts edited captures.
+- Captures (`keep`, `decide`, `wrap`, `note`) are all-or-nothing: a failed write leaves no
+  half-written page, index entry or feedback event.
+- `keep` never overwrites an existing page through a symlinked folder; filenames are reserved
+  before writing.
+- Registering an existing project repairs missing files and never resets its status, decisions or
+  open threads.
+- A pending-proposal file that cannot be read for a moment is no longer moved aside.
+- Blank titles and texts are refused for `propose`, `keep`, `decide`, `wrap` and `inbox`; `decide`
+  recreates a missing decision log.
+- Config changes (project registration, `config`, `init`) hold a lock across read and write, so
+  parallel registrations are not lost.
+- Session checkpoints and the per-folder session record are updated under short per-store locks
+  with a bounded retry, so parallel sessions do not drop each other and hooks stay inside their
+  timeout.
+- Capture origin reads `CLAUDE_CODE_SESSION_ID`, which Claude Code sets; `CLAUDE_SESSION_ID` is
+  still accepted.
+- Hook keep cues treat ı, İ, I and i alike; related-page hints use the full prompt and page title
+  (no 60-character cut) and work for non-Latin text.
+- A damaged search cache (`.mentat/index.db`) is rebuilt once automatically; SQLite without FTS5
+  gives a clear error; hooks never fail on it.
+- `doctor` runs its privacy, link, size and index checks on pages without frontmatter too.
+- The installer recognises a `mentat-wiki` launcher installed by pipx or uv tool, expands `~` in
+  `--claude-dir`, and matches its manifest folder regardless of case and slash style.
+- `keep --body -` accepts UTF-8 (with or without BOM) and UTF-16 with BOM, and refuses other
+  encodings instead of storing damaged text.
+- `context` in an unrelated folder no longer touches the vault.
+
+### Changed
+
+- The default `min_proposals` is 10 (was 20): `mentat-wiki policy` suggests `auto` for a category
+  after 10 or more proposals with at least 90% accepted. Existing vaults keep the value in their
+  `core/capture-policy.md`.
+
+## 0.1.0 - 2026-11-24
 
 First public release.
 

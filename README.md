@@ -171,7 +171,7 @@ kept wiki/ideas/export-the-profile-as-svg.md
 
 `/wrap` also offers up to three unfiled items this way. Each answer (kept, edited, rejected, or
 ignored after 24 h) goes to a local ledger. `mentat-wiki policy` shows acceptance per category, and
-after 20 or more proposals with at least 90% accepted it suggests letting that category save
+after 10 or more proposals with at least 90% accepted it suggests letting that category save
 without asking. It never changes anything itself: you edit `core/capture-policy.md`.
 
 This part is new. Expect a few weeks of normal use before it has enough answers to suggest

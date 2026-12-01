@@ -345,6 +345,21 @@ summary: Durable facts every session needs (a few lines, curated)
     guard(text)
     util.write_atomic(VAULT / "core" / "MEMORY.md", text)
 
+    text = """---
+type: core
+summary: How the agent behaves in this vault
+---
+
+# Soul
+
+- Be direct. Short sentences, no filler.
+- Say "I don't know" rather than guess. Mark guesses as unverified.
+- Capture value quietly. Ask once, in one line.
+- Protect privacy over completeness.
+"""
+    guard(text)
+    util.write_atomic(VAULT / "core" / "SOUL.md", text)
+
 
 # -- dates, log and verification ------------------------------------------
 # stem -> (created days ago, updated days ago); the demo shows a few weeks of use.

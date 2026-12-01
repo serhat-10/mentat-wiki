@@ -1,11 +1,11 @@
 ---
 type: output
 domain: engineering
-created: 2026-11-13
-updated: 2026-11-13
+created: 2026-11-21
+updated: 2026-11-21
 summary: GPS altitude jitter and sparse fixes create spikes; smoothing plus a climb threshold removes most.
 project: trailmap
-origin: session:2026-11-13-1826
+origin: session:2026-11-21-1826
 auto: false
 status: draft
 ---

@@ -25,7 +25,9 @@ mentat-wiki wrap --where "<where we left off>" --next "<next step>" --thread "<o
    (decisions you made on your own, ideas, thoughts, knowledge, outputs). For each, first run
    `mentat-wiki propose --type <type> --title "<title>"`, then ask one line:
    Keep as <type> "<title>"? On yes: decision -> `mentat-wiki decide --title "<title>" ...`,
-   other types -> /keep with the same title. On no:
+   other types -> /keep with the same title. If the user changed the title: for a decision keep
+   `--title "<proposed title>"` and put the user's wording in `--decision`; for keep use the new
+   `--title` and add `--proposal-title "<proposed title>"`. On no:
    `mentat-wiki feedback --type <type> --title "<title>" --outcome rejected`.
    If nothing qualifies, skip this step and ask nothing.
 5. Reply with a three-line recap: decisions logged, status updated, items kept. If the user will continue in another tool or on another machine, offer `mentat-wiki handover` (prints a paste-ready prompt).

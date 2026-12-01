@@ -2,8 +2,8 @@
 type: source
 summary: How a walkthrough parses GPX: tracks, segments, points, optional elevation.
 domain: engineering
-created: 2026-11-02
-updated: 2026-11-03
+created: 2026-11-10
+updated: 2026-11-11
 sources: []
 tags: [gpx, parsing]
 quality: secondary

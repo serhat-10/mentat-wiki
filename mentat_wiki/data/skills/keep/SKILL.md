@@ -11,7 +11,7 @@ File durable value from this session into the vault. Distill; never paste raw ch
 1. Pick the type: `idea` (worth a day someday), `thought` (half-formed), `concept` (reusable knowledge), `output` (analysis worth keeping). Unclear: `mentat-wiki inbox "<one line>"` and stop.
 2. Check for an existing page: `mentat-wiki find "<2-4 keywords>" --limit 3`. If one covers it, tell the user and update that page instead of creating a duplicate.
 3. Write a clear title, a ONE-line summary, and a short body: what it is, why it matters, first step if relevant. No secrets, no personal data about other people, no home-directory paths.
-4. If the user edited the proposal, add `--edited` to the command. Supply the body on stdin.
+4. If the user edited the proposal, add `--edited` to the command; if they changed the proposed title, use the new `--title` and add `--proposal-title "<proposed title>"` so the original proposal is answered as edited. Supply the body on stdin.
 
 ```
 mentat-wiki keep --type <type> --title "<title>" --summary "<one line>" --domain <domain> --body -

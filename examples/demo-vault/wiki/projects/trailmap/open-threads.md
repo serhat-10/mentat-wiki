@@ -2,7 +2,7 @@
 type: project-status
 domain: projects
 summary: Open questions and next steps for trailmap
-updated: 2026-11-23
+updated: 2026-12-01
 ---
 
 # trailmap: open threads

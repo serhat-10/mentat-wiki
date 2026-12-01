@@ -1,11 +1,11 @@
 ---
 type: thought
 domain: engineering
-created: 2026-11-22
-updated: 2026-11-22
+created: 2026-11-30
+updated: 2026-11-30
 summary: A profile should print its smoothing window, or two tools will never agree on gain.
 project: trailmap
-origin: session:2026-11-22-2044
+origin: session:2026-11-30-2044
 auto: false
 status: draft
 ---
