@@ -22,11 +22,13 @@ _CORRUPT_MESSAGES = ("file is not a database", "database disk image is malformed
 # Seconds to wait for another process that is rebuilding the cache. The session-start hook syncs too
 # and must stay well inside its 5 s limit.
 RECOVERY_LOCK_TIMEOUT = 2.0
+# Seconds a writable connection waits on a busy cache (SQLite's busy timeout; Python's default is 5 s).
+BUSY_TIMEOUT = 2.0
 
 
 def _db(v: Vault) -> sqlite3.Connection:
     v.state.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(v.state / "index.db")
+    db = sqlite3.connect(v.state / "index.db", timeout=BUSY_TIMEOUT)
     try:
         db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5({_COLS})")
         db.execute("CREATE TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY, sig TEXT)")
@@ -120,9 +122,12 @@ def _writable(v: Vault, work):
         try:
             return _run(v, work)
         except sqlite3.DatabaseError as e:
-            _raise_unless_corrupt(e, path)
-            raise VaultError(f"search index {path} is damaged and the rebuild failed ({e}); "
-                             "it is a disposable cache, delete it and retry") from e
+            if _no_fts5(e) or _locked(e):
+                _raise_unless_corrupt(e, path)
+            detail = " ".join(str(e).split())
+            raise VaultError(f"search index {path} was damaged and has been removed, but the rebuild "
+                             f"failed ({detail}); it is a disposable cache: check free disk space and "
+                             "file permissions, delete it if it exists, and retry") from e
 
 
 def _title(body: str, fallback: str) -> str:

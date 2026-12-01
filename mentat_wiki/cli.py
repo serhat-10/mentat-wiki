@@ -304,19 +304,21 @@ def _vault_folder_line(v: Vault, cwd) -> str:
     return ""
 
 
-def _live_session(folder) -> str:
-    """Id of the Claude Code session this command runs in, or '' in a plain terminal."""
+def _live_session() -> str:
+    """Id of the Claude Code session this command runs in, or '' in a plain terminal. With only
+    CLAUDECODE set, the id recorded for the current directory (where the live session runs), never
+    for `resume --folder`."""
     for var in ("MENTAT_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"):
         sid = checkpoint.clean_sid(os.environ.get(var, ""))
         if sid:
             return sid
-    return util.recorded_session(folder) if os.environ.get("CLAUDECODE") else ""
+    return util.recorded_session(os.getcwd()) if os.environ.get("CLAUDECODE") else ""
 
 
 def cmd_resume(a):
     folder = os.path.abspath(a.folder or os.getcwd())
     project = config.project_for(folder)
-    live = _live_session(folder)
+    live = _live_session()
     cp = checkpoint.latest(folder, exclude=live or None)
     skipped = [f"- Skipped the live session {live[:8]} (the one running this command)."] if live else []
     if not cp:

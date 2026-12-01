@@ -44,9 +44,29 @@ class TestResumeLiveSession(CheckpointBase):
     def test_claude_code_session_id_alone_is_skipped(self):
         self.assert_reports_a_skips_b(self.resume(CLAUDE_CODE_SESSION_ID=SID_B))
 
+    def chdir(self, folder):
+        old = os.getcwd()
+        os.chdir(folder)
+        self.addCleanup(os.chdir, old)  # runs before the temp folder is removed
+
     def test_claudecode_falls_back_to_recorded_session(self):
         util.record_session(SID_B, self.work)
+        self.chdir(self.work)  # the live session runs in this folder
         self.assert_reports_a_skips_b(self.resume(CLAUDECODE="1"))
+
+    def test_claudecode_elsewhere_does_not_skip_other_folders_session(self):
+        # B crashed in self.work (its id is still recorded there); the live session runs in another
+        # folder and asks about self.work: B is the session to resume, not the live one.
+        sid_c = "cccccccc-1111-2222-3333-444444444444"
+        other = Path(self.tmp.name) / "work" / "other"
+        other.mkdir(parents=True)
+        util.record_session(SID_B, self.work)
+        util.record_session(sid_c, other)
+        self.chdir(other)
+        out = self.resume(CLAUDECODE="1")
+        self.assertIn(f"claude --resume {SID_B}", out)
+        self.assertNotIn("Skipped the live session bbbbbbbb", out)
+        self.assertIn("Skipped the live session cccccccc", out)
 
     def test_plain_terminal_reports_latest_session(self):
         util.record_session(SID_B, self.work)  # without CLAUDECODE the recorded slot is not used

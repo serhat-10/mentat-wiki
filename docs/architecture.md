@@ -29,7 +29,8 @@ process. Each command opens the vault, does its work, and exits.
    characters. Sessions started inside the vault folder itself also receive the capture protocol,
    `core/*.md`, and a reminder to pass `--project <name>`. Any unwrapped-session notice or eligible
    capture-policy notice is appended after truncation. Other unregistered folders receive no
-   context unless `--always` is passed.
+   context unless `--always` is passed: there `context` only saves the session id; it neither syncs
+   `index.db` nor sweeps proposals.
 2. **Each prompt.** `mentat-wiki hook` records a checkpoint (session id, timestamp, prompt count, and
    transcript path; no prompt text). In a registered project folder or the vault folder, when a
    prompt looks keep-worthy or matches existing pages, it also prints a hint with page names and
@@ -67,8 +68,9 @@ process. Each command opens the vault, does its work, and exits.
   `~/.mentat/config.json` when the stored command changes.
 - `hook`: `~/.mentat/checkpoints.json`.
 - `find`: `index.db`.
-- `context`: `sessions.json` (and `CLAUDE_ENV_FILE` when set), `index.db`, and (when pending
-  proposals expire or need reconciliation) `feedback.jsonl` and `pending.json`.
+- `context`: `sessions.json` (and `CLAUDE_ENV_FILE` when set); in a registered project, the vault
+  folder, or with `--always`, also `index.db` and (when pending proposals expire or need
+  reconciliation) `feedback.jsonl` and `pending.json`.
 - `policy`, `digest`, `status-line`, `resume`, `handover`, `project list`, and `doctor` are
   read-only.
 
@@ -78,11 +80,14 @@ Captures, proposals, wraps, sweeps and the pages written by `project register` r
 `util.lock(<vault>/.mentat/lock)`, an exclusive lock file. `init` writes template files directly, and
 SQLite manages `index.db` itself. A
 second process waits up to 10 seconds, then exits with code 2. A lock older than 120 seconds is
-treated as crashed and removed, but only if its mtime did not change between checks. The Claude
-Code installer uses the same lock mechanism in the config folder during install and uninstall.
-Config writes (project registration, `config`, `init`) hold that config-folder lock across read
-and write. The checkpoint and session stores use their own short locks with a bounded retry, so
-hooks stay within their timeout.
+treated as crashed and removed, but only if its mtime did not change between checks. Config writes
+(project registration, `config`, `init`) and the Claude Code installer's install and uninstall hold
+`<config dir>/locks/config/lock` across read and write. The checkpoint and session stores use
+their own short locks, `<config dir>/locks/checkpoints/lock` and `<config dir>/locks/sessions/lock`,
+waiting at most 0.4 seconds, so hooks stay within their timeout. `<config dir>` is `~/.mentat`, or
+the folder of `MENTAT_CONFIG` when set. Recovery of a corrupt search cache (deleting and rebuilding
+`index.db`) runs under `<vault>/.mentat/locks/search/lock` and waits at most 2 seconds; writable
+SQLite connections to `index.db` also wait at most 2 seconds on a busy cache.
 
 Pages, state JSON files (`pending.json`, `config.json`, `sessions.json`, `checkpoints.json`), and
 installer writes use `util.write_atomic`: a temporary file in the target folder followed by
@@ -94,10 +99,12 @@ never see a half-written file.
 Per machine, in `~/.mentat` (or the parent directory of `MENTAT_CONFIG` when set):
 `config.json` (vault path, command string, project map), `sessions.json` (session id per folder,
 24-hour TTL), `checkpoints.json` (7-day TTL, five most recent sessions per folder),
-`install-claude.json` (installer manifest), and `lock` during install, uninstall and config writes.
+`install-claude.json` (installer manifest), and `locks/{config,checkpoints,sessions}/lock` while
+config writes, installs and uninstalls, or checkpoint and session updates run.
 
 In the vault, `<vault>/.mentat`: `feedback.jsonl` (append-only ledger), `pending.json` (active
-proposals, default 24-hour expiry), `index.db` (SQLite FTS5 index), and `lock` during a write.
+proposals, default 24-hour expiry), `index.db` (SQLite FTS5 index), `lock` during a write, and
+`locks/search/lock` while a corrupt `index.db` is rebuilt.
 
 The ledger is the source of truth for capture history. Whether a session was wrapped is derived by
 comparing its last checkpoint timestamp with the project's last `wrap` event, so no separate flag

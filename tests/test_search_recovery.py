@@ -296,6 +296,58 @@ class TestSearchRecovery(unittest.TestCase):
         self.assertEqual(self.idx.read_bytes(), GARBAGE)
         self.assertTrue(lock.exists())  # the other holder's lock is left alone
 
+    # -- failed rebuild after the damaged cache was removed (W3) -----------
+    def test_failed_rebuild_reports_removed_cache_in_one_line(self):
+        notadb = sqlite3.DatabaseError("file is not a database")
+        for second in (sqlite3.OperationalError("disk I/O error\n  while writing\tpage 3"),
+                       sqlite3.DatabaseError("database disk image is malformed\nsecond line")):
+            with self.subTest(second=str(second)):
+                self.corrupt()
+                with patch.object(search, "_run", side_effect=[notadb, notadb, second]):
+                    with self.assertRaises(VaultError) as cm:
+                        search.find(self.v, "zebra")
+                msg = str(cm.exception)
+                self.assertIn(str(self.idx), msg)
+                self.assertIn("removed", msg)
+                self.assertIn("rebuild failed", msg)
+                self.assertIn(" ".join(str(second).split()), msg)
+                self.assertNotIn("not deleted", msg)
+                self.assertNotIn("\n", msg)
+                self.assertNotIn("\t", msg)
+                self.assertFalse(self.idx.exists())  # it really was removed
+                self.corrupt()
+                with patch.object(search, "_run", side_effect=[notadb, notadb, second]):
+                    code, out, err = self.run_cli("find", "zebra")
+                self.assertEqual(code, 2)
+                self.assertIn("removed", err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(len(err.strip().splitlines()), 1)
+
+    # -- busy timeout (W3) -------------------------------------------------
+    def test_writable_connections_wait_at_most_two_seconds_on_a_busy_cache(self):
+        with self.tracked() as connect:
+            search.sync(self.v)
+            search.find(self.v, "zebra")
+            search.ideas(self.v)
+        writable = [c for c in connect.call_args_list if not c.kwargs.get("uri")]
+        self.assertEqual(len(writable), 3)
+        for c in writable:
+            self.assertEqual(c.kwargs.get("timeout"), 2.0, c)  # sqlite3's default would be 5 s
+
+    def test_busy_cache_fails_fast_and_is_kept(self):
+        search.sync(self.v)
+        before = self.idx.read_bytes()
+        with closing(_real_connect(self.idx, isolation_level=None)) as holder:
+            holder.execute("BEGIN EXCLUSIVE")  # another process writing the cache
+            try:
+                with patch.object(search, "BUSY_TIMEOUT", 0.1):
+                    with self.assertRaises(VaultError) as cm:
+                        search.sync(self.v)
+            finally:
+                holder.execute("ROLLBACK")
+        self.assertIn("locked", str(cm.exception))
+        self.assertEqual(self.idx.read_bytes(), before)
+
     # -- read-only path (hooks) ----------------------------------------
     def test_read_only_path_leaves_garbage_cache_untouched(self):
         self.corrupt()
