@@ -30,20 +30,20 @@ class InstallerTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def cli(self, action, *args, code=0):
+    def cli(self, action, *args, code=0, root=None):
         out = io.StringIO()
         err = io.StringIO()
         status = 0
         with redirect_stdout(out), redirect_stderr(err):
             try:
-                cli.main([action, "claude", "--claude-dir", str(self.root), *args])
+                cli.main([action, "claude", "--claude-dir", str(root or self.root), *args])
             except SystemExit as exc:
                 status = exc.code
         self.assertEqual(status, code, err.getvalue())
         return out.getvalue() + err.getvalue()
 
-    def install(self, *args):
-        return self.cli("install", "--yes", "--command", "mentat-wiki", *args)
+    def install(self, *args, root=None):
+        return self.cli("install", "--yes", "--command", "mentat-wiki", *args, root=root)
 
     def snapshot(self):
         return {p: (p.read_bytes(), p.stat().st_mtime_ns)
@@ -198,6 +198,75 @@ class InstallerTests(unittest.TestCase):
                 script.touch()
                 script.chmod(0o755)
                 self.assertEqual(installer.command(None, {}), "python -m mentat_wiki")
+
+    def test_copied_launcher_on_path_is_this_installation(self):
+        # pipx and uv tool copy the venv's launcher into ~/.local/bin on Windows, outside the
+        # interpreter's scripts folders. The copy embeds this interpreter's path, so it is this install.
+        name = "mentat-wiki.exe" if os.name == "nt" else "mentat-wiki"
+        scripts = self.base / "tools" / "my-venv" / "Scripts"
+        local_bin = self.base / "local" / "bin"
+        other_bin = self.base / "other" / "bin"
+        for folder in (scripts, local_bin, other_bin):
+            folder.mkdir(parents=True)
+        stub = b"launcher\n#!" + str(scripts / "python").encode() + b"\n"
+        (scripts / name).write_bytes(stub)
+        (local_bin / name).write_bytes(stub)
+        # Another installation: same size, its own interpreter path.
+        (other_bin / name).write_bytes(stub.replace(b"my-venv", b"xx-venv"))
+        config.save({"command": "runner"})
+        with patch.object(installer.sysconfig, "get_path", return_value=str(scripts)), \
+                patch.object(sys, "executable", "python"):
+            with patch.object(installer.shutil, "which", return_value=str(local_bin / name)):
+                self.assertEqual(installer.command(None, {}), "mentat-wiki")
+                self.assertEqual(installer.command("custom", config.load()), "custom")
+                self.assertEqual(installer.command(None, config.load()), "runner")
+            with patch.object(installer.shutil, "which", return_value=str(other_bin / name)):
+                self.assertEqual(installer.command(None, {}), "python -m mentat_wiki")
+            (other_bin / name).write_bytes(b"short")
+            with patch.object(installer.shutil, "which", return_value=str(other_bin / name)):
+                self.assertEqual(installer.command(None, {}), "python -m mentat_wiki")
+
+    def test_symlinked_launcher_on_path_is_this_installation(self):
+        # pipx and uv tool symlink the launcher into ~/.local/bin on POSIX.
+        scripts = self.base / "my-venv" / "bin"
+        local_bin = self.base / "local" / "bin"
+        scripts.mkdir(parents=True)
+        local_bin.mkdir(parents=True)
+        (scripts / "mentat-wiki").write_bytes(b"launcher")
+        try:
+            (local_bin / "mentat-wiki").symlink_to(scripts / "mentat-wiki")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable here")
+        with patch.object(installer.sysconfig, "get_path", return_value=str(scripts)), \
+                patch.object(installer.shutil, "which", return_value=str(local_bin / "mentat-wiki")):
+            self.assertEqual(installer.command(None, {}), "mentat-wiki")
+
+    def test_directory_expands_home(self):
+        home = self.base / "home"
+        home.mkdir()
+        with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home)):
+            for value in ("~/claude-alt", Path("~") / "claude-alt"):
+                found = installer.directory(value)
+                self.assertTrue(found.is_absolute())
+                self.assertEqual(found, Path.home() / "claude-alt")
+                self.assertEqual(util.path_key(Path.home()), util.path_key(home))
+
+    @unittest.skipUnless(os.name == "nt", "folder names are case-sensitive outside Windows")
+    def test_same_directory_other_spelling(self):
+        # Git Bash gives `c:/users/...`, PowerShell `C:\Users\...`: one folder, one installation.
+        other = str(self.root).replace("\\", "/").swapcase()
+        user = self.root / "skills/keep/SKILL.md"
+        util.write_atomic(user, "My skill")
+        self.install()
+        with patch.object(installer.shutil, "which", return_value="mentat-wiki"):
+            self.assertEqual(installer.check_install(self.root), [])
+            self.assertEqual(installer.check_install(other), [])
+        self.assertIn("already installed", self.install(root=other))
+        self.cli("uninstall", "--yes", root=other)
+        self.assertFalse(self.manifest.exists())
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(user.read_bytes(), b"My skill")
+        self.assertEqual(list(self.root.rglob("SKILL.md")), [user])
 
     def test_fallback_path_with_spaces(self):
         exe = str(self.base / "Interpreter Files" / "python")
