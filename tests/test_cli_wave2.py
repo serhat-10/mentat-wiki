@@ -65,8 +65,21 @@ class TestResumeLiveSession(CheckpointBase):
         self.chdir(other)
         out = self.resume(CLAUDECODE="1")
         self.assertIn(f"claude --resume {SID_B}", out)
-        self.assertNotIn("Skipped the live session bbbbbbbb", out)
-        self.assertIn("Skipped the live session cccccccc", out)
+        self.assertNotIn("Skipped", out)  # C has no checkpoint in self.work: nothing was skipped
+
+    def test_live_session_from_another_folder_is_not_reported_skipped(self):
+        sid_c = "cccccccc-1111-2222-3333-444444444444"
+        other = Path(self.tmp.name) / "elsewhere"
+        other.mkdir()
+        checkpoint.record({"session_id": sid_c, "cwd": str(other)})  # C's checkpoint is in another folder
+        out = self.resume(CLAUDE_CODE_SESSION_ID=sid_c)
+        self.assertIn(f"claude --resume {SID_B}", out)
+        self.assertNotIn("Skipped", out)
+        self.store.write_text("{}", encoding="utf-8")
+        checkpoint.record({"session_id": sid_c, "cwd": str(other)})
+        out = self.resume(CLAUDE_CODE_SESSION_ID=sid_c)  # no checkpoint for self.work at all
+        self.assertIn("No session checkpoint", out)
+        self.assertNotIn("Skipped", out)
 
     def test_plain_terminal_reports_latest_session(self):
         util.record_session(SID_B, self.work)  # without CLAUDECODE the recorded slot is not used

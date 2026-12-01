@@ -323,6 +323,30 @@ class TestSearchRecovery(unittest.TestCase):
                 self.assertNotIn("Traceback", err)
                 self.assertEqual(len(err.strip().splitlines()), 1)
 
+    def test_lock_or_missing_fts5_after_removal_says_cache_was_removed(self):
+        notadb = sqlite3.DatabaseError("file is not a database")
+        for second, advice in ((sqlite3.OperationalError("database is locked"), "locked by another process"),
+                               (sqlite3.OperationalError("no such module: fts5"), search.NO_FTS5)):
+            with self.subTest(second=str(second)):
+                self.corrupt()
+                with patch.object(search, "_run", side_effect=[notadb, notadb, second]):
+                    with self.assertRaises(VaultError) as cm:
+                        search.find(self.v, "zebra")
+                msg = str(cm.exception)
+                self.assertIn(str(self.idx), msg)
+                self.assertIn("has been removed, but the rebuild failed", msg)
+                self.assertIn(advice, msg)
+                self.assertNotIn("\n", msg)
+                self.assertFalse(self.idx.exists())  # it really was removed
+                self.corrupt()
+                with patch.object(search, "_run", side_effect=[notadb, notadb, second]):
+                    code, out, err = self.run_cli("find", "zebra")
+                self.assertEqual(code, 2)
+                self.assertIn("removed", err)
+                self.assertIn(advice, err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(len(err.strip().splitlines()), 1)
+
     # -- busy timeout (W3) -------------------------------------------------
     def test_writable_connections_wait_at_most_two_seconds_on_a_busy_cache(self):
         with self.tracked() as connect:

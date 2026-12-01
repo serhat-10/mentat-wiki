@@ -1,3 +1,4 @@
+import errno
 import os
 import site
 import time
@@ -91,6 +92,66 @@ class TestReviewFixes(Base):
         self.assertEqual((self.v.state / "pending.json").read_bytes(), pending)
         self.assertEqual(self.v.events(), [])
         self.assertFalse(page.exists())
+
+    def partial_ledger_write(self, foreign=b""):
+        """Ledger appends store the first half of the line (then `foreign`, another writer's bytes)
+        and fail like a full disk."""
+        real_open = open
+
+        class HalfWrite:
+            def __init__(self, f):
+                self.f = f
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.f.close()
+
+            def write(self, data):
+                self.f.write(data[:len(data) // 2] + foreign)
+                self.f.flush()
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        def fake_open(file, mode="r", *args, **kwargs):
+            f = real_open(file, mode, *args, **kwargs)
+            return HalfWrite(f) if Path(file).name == "feedback.jsonl" and "a" in mode else f
+        return patch("mentat_wiki.vault.open", fake_open, create=True)
+
+    def test_partial_ledger_append_is_truncated_on_rollback(self):
+        self.v.register_project("my-app")
+        self.v.note("my-app", "First note")
+        ledger = self.v.state / "feedback.jsonl"
+        page = self.v.project_dir("my-app") / "experiments.md"
+        before, page_before = ledger.read_bytes(), page.read_bytes()
+        with self.partial_ledger_write(), self.assertRaisesRegex(OSError, "No space left"):
+            self.v.note("my-app", "Second note")
+        self.assertEqual(ledger.read_bytes(), before)  # no half line for the next event to join
+        self.assertEqual(page.read_bytes(), page_before)
+        self.v.note("my-app", "Third note")
+        self.assertEqual([e["title"] for e in self.v.events()], ["First note", "Third note"])
+
+    def test_partial_first_ledger_append_removes_the_new_ledger(self):
+        self.v.register_project("my-app")
+        ledger = self.v.state / "feedback.jsonl"
+        with self.partial_ledger_write(), self.assertRaisesRegex(OSError, "No space left"):
+            self.v.note("my-app", "First note")
+        self.assertFalse(ledger.exists())
+        self.assertFalse((self.v.project_dir("my-app") / "experiments.md").exists())
+
+    def test_foreign_bytes_after_partial_append_name_the_ledger(self):
+        self.v.register_project("my-app")
+        self.v.note("my-app", "First note")
+        ledger = self.v.state / "feedback.jsonl"
+        page = self.v.project_dir("my-app") / "experiments.md"
+        before, page_before = ledger.read_bytes(), page.read_bytes()
+        with self.partial_ledger_write(foreign=b"\nwritten by another tool\n"), \
+                self.assertRaisesRegex(VaultError, r"untouched: \.mentat/feedback\.jsonl") as caught:
+            self.v.note("my-app", "Second note")
+        self.assertIsInstance(caught.exception.__cause__, OSError)
+        after = ledger.read_bytes()
+        self.assertTrue(after.startswith(before) and after.endswith(b"written by another tool\n"))
+        self.assertEqual(page.read_bytes(), page_before)  # the page is still restored
 
     def test_wrap_restores_and_replaces_legacy_bytes(self):
         folder = self.v.register_project("my-app")

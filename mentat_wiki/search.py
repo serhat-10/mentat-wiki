@@ -122,11 +122,13 @@ def _writable(v: Vault, work):
         try:
             return _run(v, work)
         except sqlite3.DatabaseError as e:
-            if _no_fts5(e) or _locked(e):
-                _raise_unless_corrupt(e, path)
+            removed = f"search index {path} was damaged and has been removed, but the rebuild failed"
+            if _no_fts5(e):
+                raise VaultError(f"{removed}: {NO_FTS5}") from e
+            if _locked(e):
+                raise VaultError(f"{removed}: the new index is locked by another process; try again") from e
             detail = " ".join(str(e).split())
-            raise VaultError(f"search index {path} was damaged and has been removed, but the rebuild "
-                             f"failed ({detail}); it is a disposable cache: check free disk space and "
+            raise VaultError(f"{removed} ({detail}); it is a disposable cache: check free disk space and "
                              "file permissions, delete it if it exists, and retry") from e
 
 

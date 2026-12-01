@@ -138,10 +138,11 @@ class Vault:
         event = {"ts": int(time.time()), "date": util.today(), **event}
         self.state.mkdir(parents=True, exist_ok=True)
         line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+        if self._ledger_appended is not None:
+            # Tracked before the write: a failed write (disk full) can still leave a prefix behind.
+            self._ledger_appended.extend(line)
         with open(self.state / "feedback.jsonl", "ab") as f:
             f.write(line)
-        if self._ledger_appended is not None:
-            self._ledger_appended.extend(line)
 
     def events(self) -> list:
         p = self.state / "feedback.jsonl"
@@ -203,25 +204,24 @@ class Vault:
                 except OSError:
                     failed.append(path)
             if appended:
+                # The bytes after the original size must be what this call tried to append, or a
+                # prefix of it (a write that failed part way). Anything else is left for the user.
                 try:
-                    if size is None:
-                        if ledger.read_bytes() == bytes(appended):
-                            ledger.unlink(missing_ok=True)
-                        else:
-                            conflicts.append(ledger)
-                    else:
-                        with ledger.open("r+b") as f:
-                            f.seek(0, os.SEEK_END)
-                            if f.tell() == size + len(appended):
-                                f.seek(size)
-                                if f.read(len(appended)) == bytes(appended):
-                                    f.truncate(size)
-                                else:
-                                    conflicts.append(ledger)
-                            else:
-                                conflicts.append(ledger)
+                    with ledger.open("r+b") as f:
+                        start = size or 0
+                        ours = f.seek(0, os.SEEK_END) >= start
+                        if ours:
+                            f.seek(start)
+                            ours = appended.startswith(f.read(len(appended) + 1))
+                        if ours and size is not None:
+                            f.truncate(size)
+                    if not ours:
+                        conflicts.append(ledger)
+                    elif size is None:
+                        ledger.unlink(missing_ok=True)
                 except FileNotFoundError:
-                    conflicts.append(ledger)
+                    if size is not None:  # it existed before this call
+                        conflicts.append(ledger)
                 except OSError:
                     failed.append(ledger)
             if conflicts or failed:

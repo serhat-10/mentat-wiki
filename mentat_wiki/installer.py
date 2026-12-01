@@ -461,10 +461,12 @@ def claude(args):
     if args.dry_run:
         return
     if not args.yes:
-        if not sys.stdin.isatty():
+        if sys.stdin is not None and not sys.stdin.isatty():
             print("Re-run with --yes to apply.", file=sys.stderr)
             raise SystemExit(1)
         try:
+            if sys.stdin is None:  # started with stdin closed: nothing to read, like end of input
+                raise EOFError
             answer = input("Apply? [y/N] ")
         except EOFError:  # no input to read, e.g. NUL on Windows, which reports as a terminal
             print()

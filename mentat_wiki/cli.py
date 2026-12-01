@@ -320,7 +320,10 @@ def cmd_resume(a):
     project = config.project_for(folder)
     live = _live_session()
     cp = checkpoint.latest(folder, exclude=live or None)
-    skipped = [f"- Skipped the live session {live[:8]} (the one running this command)."] if live else []
+    # Name the live session only when its checkpoint is the newest for this folder, the one skipped.
+    newest = checkpoint.latest(folder) if live else None
+    skipped = [f"- Skipped the live session {live[:8]} (the one running this command)."] \
+        if newest and live in (newest["sid"], newest["id"], newest["sid"][:8]) else []
     if not cp:
         print("\n".join([f"## Resume\nNo session checkpoint for {folder} in the last 7 days. "
                          "Try `claude --continue` or `claude --resume`."] + skipped))

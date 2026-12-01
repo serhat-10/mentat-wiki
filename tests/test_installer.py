@@ -355,6 +355,13 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("Re-run with --yes", out)
         self.assertEqual(list(self.base.iterdir()), [])
 
+    def test_prompt_with_closed_stdin_writes_nothing(self):
+        with patch.object(sys, "stdin", None):  # what Python sets when it starts with stdin closed
+            out = self.cli("install")  # exits 0, like end of input
+        self.assertIn("Nothing was changed", out)
+        self.assertIn("Re-run with --yes", out)
+        self.assertEqual(list(self.base.iterdir()), [])
+
     def test_install_with_null_stdin_has_no_traceback(self):
         # Windows reports NUL as a terminal, so the prompt is reached and reads end of input there.
         with open(os.devnull) as null:
