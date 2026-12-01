@@ -69,6 +69,61 @@ class TestHook(unittest.TestCase):
         self.assertTrue(hook._keep_cue("ภาษาไทย", ["ไทย"]))
         self.assertFalse(hook._keep_cue("anything at all", ["\u0301", "("]))  # nothing left, or no match
 
+    def test_turkish_i_folds_in_keep_cues_from_config(self):
+        # dotless \u0131 has no NFKD decomposition: without util._TR it never matched i, I or \u0130
+        self.assertEqual(hook._fold("\u0131 \u0130 I i, KAYIT."), "i i i i, kayit.")
+        before = config.load()
+        self.addCleanup(config.save, before)
+        cases = [("bunu hat\u0131rla", "l\u00fctfen bunu hatirla, yar\u0131n laz\u0131m olacak"),
+                 ("bunu hatirla", "l\u00fctfen bunu hat\u0131rla, yar\u0131n laz\u0131m olacak"),
+                 ("KAYIT", "bu konuyu kay\u0131t alt\u0131na alal\u0131m l\u00fctfen"),
+                 ("kay\u0131t", "BU KONUYU KAYIT ALTINA ALALIM L\u00dcTFEN"),
+                 ("\u0130LER\u0130DE", "bunu ileride tekrar kullanaca\u011f\u0131z san\u0131r\u0131m"),
+                 ("ileride", "BUNU \u0130LER\u0130DE TEKRAR KULLANACA\u011eIZ SANIRIM"),
+                 ("\u0131l\u0131k", "\u0130L\u0130K bir not, sonra bakar\u0131z buna")]
+        for cue, prompt in cases:
+            with self.subTest(cue=cue, prompt=prompt):
+                config.save({**before, "hook": {"keep_cues": [cue]}})
+                self.assertIn("capturing", hook.hint_for(prompt, None))
+        config.save({**before, "hook": {"keep_cues": ["bunu hat\u0131rla"]}})
+        self.assertEqual(hook.hint_for("bunu hatirlamak zor, uzun bir c\u00fcmle", None), "")  # still whole words
+
+    def test_keywords_after_sixty_chars_give_hint(self):
+        # slugify cut the prompt at 60 characters, so these keywords never reached the search
+        prompt = ("ok, so a lot of us got hit by this one on the way in at the end of the day: "
+                  "why does kubernetes networking drop traffic for one pod?")
+        self.assertGreater(len(prompt), 100)
+        self.assertGreater(prompt.index("kubernetes"), 60)
+        self.assertEqual(hook._terms(prompt), ["kubernetes", "networking", "traffic"])
+        self.assertIn("kubernetes-pod-networking", hook.hint_for(prompt, self.v))
+
+    def test_long_page_title_keeps_all_words(self):
+        # a title past 60 characters lost its last words and the whole summary from the haystack
+        path = self.v.keep("concept", "Notes from the quarterly platform review meeting about observability "
+                           "dashboards", "Grafana panels for latency budgets", "b", domain="engineering")
+        search.sync(self.v)
+        h = hook.hint_for("which grafana panels show latency budgets on observability dashboards?", self.v)
+        self.assertIn(f"[[{path.stem}]]", h)
+
+    def test_non_latin_prompt_never_searches_untitled(self):
+        # slugify gave text with no Latin letters an `untitled-<hash>` slug, which became the search terms
+        for prompt in ("\u043a\u0430\u043a \u0441\u0435\u0440\u0432\u0438\u0441\u044b \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0438\u0440\u0443\u044e\u0442 \u0442\u0440\u0430\u0444\u0438\u043a \u043c\u0435\u0436\u0434\u0443 \u043f\u043e\u0434\u0430\u043c\u0438 \u0432 \u043a\u043b\u0430\u0441\u0442\u0435\u0440\u0435?",
+                       "\u8bf7\u544a\u8bc9\u6211\u5982\u4f55\u914d\u7f6e\u5bb9\u5668\u7f51\u7edc\uff0c\u4ee5\u53ca\u670d\u52a1\u8def\u7531\u7684\u6d41\u91cf",
+                       "\u30b5\u30fc\u30d3\u30b9\u306e\u30eb\u30fc\u30c6\u30a3\u30f3\u30b0\u3068\u30cd\u30c3\u30c8\u30ef\u30fc\u30af\u306e\u8a2d\u5b9a\u65b9\u6cd5\u3092\u6559\u3048\u3066\u304f\u3060\u3055\u3044"):
+            with self.subTest(prompt=prompt):
+                terms = hook._terms(prompt)
+                self.assertFalse([t for t in terms if t.startswith("untitled")], terms)
+                self.assertEqual(hook.hint_for(prompt, self.v), "")  # no related page, no error
+
+    def test_non_latin_prompt_matches_non_latin_page(self):
+        path = self.v.keep("concept", "\u0421\u0435\u0442\u0435\u0432\u043e\u0435 \u0432\u0437\u0430\u0438\u043c\u043e\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u043f\u043e\u0434\u043e\u0432", "\u041a\u0430\u043a \u0441\u0435\u0440\u0432\u0438\u0441\u044b \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0438\u0440\u0443\u044e\u0442 \u0442\u0440\u0430\u0444\u0438\u043a", "b",
+                           domain="engineering")
+        search.sync(self.v)
+        prompt = "\u043a\u0430\u043a \u0441\u0435\u0440\u0432\u0438\u0441\u044b \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0438\u0440\u0443\u044e\u0442 \u0442\u0440\u0430\u0444\u0438\u043a \u043c\u0435\u0436\u0434\u0443 \u043f\u043e\u0434\u0430\u043c\u0438 \u0432 \u043a\u043b\u0430\u0441\u0442\u0435\u0440\u0435?"
+        self.assertIn(f"[[{path.stem}]]", hook.hint_for(prompt, self.v))
+        self.assertIn("\u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0438\u0440\u0443\u044e\u0442", hook._terms(prompt))
+        self.assertNotIn("\u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0438\u0440\u0443\u044e\u0442", hook._terms(prompt, ["\u041c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0438\u0440\u0443\u044e\u0442"]))  # stop words fold alike
+
     def test_secret_prompt_ignored(self):
         self.assertEqual(hook.hint_for("remember this password: hunter2hunter2 for kubernetes pod networking", self.v), "")
 

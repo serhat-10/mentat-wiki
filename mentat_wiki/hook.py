@@ -33,9 +33,14 @@ def _user_words() -> tuple:
 
 
 def _fold(text: str) -> str:
-    """Case and accents off, punctuation kept, full length."""
-    text = unicodedata.normalize("NFKD", text).casefold()
+    """Case and accents off, punctuation kept, full length. Same letter table as slugify (ı, İ, I, i alike)."""
+    text = unicodedata.normalize("NFKD", text.translate(util._TR)).casefold()
     return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def _words(text: str) -> list:
+    """Folded words of the full text, any script: no length cap, no hash fallback."""
+    return re.findall(r"[^\W_]+", _fold(text))
 
 
 def _keep_cue(prompt: str, cues=()) -> bool:
@@ -54,10 +59,9 @@ def _keep_cue(prompt: str, cues=()) -> bool:
 
 
 def _terms(prompt: str, stop_words=()) -> list:
-    folded = util.slugify(prompt).replace("-", " ")
-    stop = STOP | {util.slugify(w) for w in stop_words}
+    stop = STOP | {w for s in stop_words for w in _words(s)}
     seen, out = set(), []
-    for w in folded.split():
+    for w in _words(prompt):
         if len(w) >= 5 and w not in stop and w not in seen:
             seen.add(w)
             out.append(w)
@@ -77,7 +81,7 @@ def hint_for(prompt: str, vault: Vault = None) -> str:
     if vault is not None and len(terms) >= 2:
         hits = []
         for path, _type, _domain, title, summary in search.find(vault, " ".join(terms), limit=5, sync=False):
-            hay = util.slugify(f"{title} {summary}").replace("-", " ")
+            hay = " ".join(_words(f"{title} {summary}"))
             if sum(t in hay for t in terms) >= 2:
                 hits.append(f"[[{path.rsplit('/', 1)[-1].removesuffix('.md')}]] ({path})")
             if len(hits) == 2:
