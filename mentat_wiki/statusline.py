@@ -46,7 +46,7 @@ def render(stdin_text: str = "") -> str:
     v = Vault(root)
     project = config.project_for(_cwd(stdin_text))
     today = util.today()
-    ev = [e for e in v.events() if e.get("date") == today and e.get("outcome") == "kept"]
+    ev = [e for e in v.events() if e.get("date") == today and e.get("outcome") in ("kept", "edited")]
     kept = len(ev)
     ideas = sum(1 for e in ev if e.get("type") == "idea")
     pending = len(v.pending())
