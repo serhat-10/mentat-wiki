@@ -231,18 +231,21 @@ class TestOutcomesAndMatching(Base):
         self.assertEqual(self.v._load_pending()[0]["id"], idea["proposal"])
 
     def test_sweep_finishes_interrupted_keep_and_decide(self):
-        self.v.register_project("demo")
-        for category in ("idea", "decision"):
-            self.v.propose(category, category)
-            with mock.patch.object(self.v, "_set_pending", side_effect=OSError):
-                with self.assertRaises(OSError):
-                    if category == "idea":
-                        self.v.keep(category, category, "Final summary", edited=True)
-                    else:
-                        self.v.decide("demo", category)
-            self.v.sweep_expired()
-            self.assertFalse(self.v._load_pending())
-        self.assertEqual([e["outcome"] for e in self.v.events()], ["edited", "kept"])
+        self.v.propose("idea", "Idea")
+        self.v.propose("decision", "Decision")
+        idea, decision = self.v.pending()
+
+        # A hard crash can leave the ledger answers on disk with the queue still open.
+        self.v.record(type="idea", title="Idea", outcome="edited", via="proposal",
+                      proposal=idea["id"], auto=False, domain=None, project=None)
+        self.v.record(type="decision", title="Decision", outcome="kept", via="proposal",
+                      proposal=decision["id"], auto=False, project="demo")
+        self.assertEqual(self.v._load_pending(), [idea, decision])
+
+        self.assertEqual(self.v.sweep_expired(), 2)
+        self.assertFalse(self.v._load_pending())
+        self.assertEqual([(e["type"], e["proposal"], e["outcome"]) for e in self.v.events()],
+                         [("idea", idea["id"], "edited"), ("decision", decision["id"], "kept")])
 
     def test_decide_prefers_title_then_falls_back_to_text(self):
         self.v.register_project("demo")
