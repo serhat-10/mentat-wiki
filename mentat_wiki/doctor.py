@@ -64,9 +64,9 @@ def run(v: Vault) -> list:
         meta, body = util.parse_frontmatter(text)
         if not meta:
             out.append(("error", f"{rel}: no frontmatter"))
-            continue
+        # Field checks need frontmatter; every other check below still runs without it.
         for key in ("type", "domain", "summary"):
-            if not meta.get(key):
+            if meta and not meta.get(key):
                 out.append(("warn" if key == "summary" else "error", f"{rel}: missing `{key}`"))
         folder = wrel.split("/")[0]
         if meta.get("type") and folder in FOLDER_TYPES and meta["type"] not in FOLDER_TYPES[folder]:
