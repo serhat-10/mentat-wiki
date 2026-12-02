@@ -47,6 +47,21 @@ class TestConcurrentStores(unittest.TestCase):
         data = json.loads((self.root / "checkpoints.json").read_text(encoding="utf-8"))
         self.assertEqual(set(data[util.path_key(self.root)]), {"one", "two"})
 
+    def test_checkpoint_written_while_waiting_for_the_lock_is_kept(self):
+        # A writer that started earlier but got the lock later must not treat the newer entry as
+        # being from the future and drop it.
+        with util.lock(self.root / "locks" / "checkpoints"):
+            waiting = threading.Thread(
+                target=checkpoint.record, args=({"session_id": "two", "cwd": str(self.root)},))
+            waiting.start()
+            time.sleep(0.15)
+            (self.root / "checkpoints.json").write_text(json.dumps(
+                {util.path_key(self.root): {"one": {"id": "one", "ts": time.time(), "n": 1}}}),
+                encoding="utf-8")
+        waiting.join(timeout=5)
+        data = json.loads((self.root / "checkpoints.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(data[util.path_key(self.root)]), {"one", "two"})
+
     def test_concurrent_sessions(self):
         self.race(lambda name: util.record_session(name, self.root / name))
         for name in ("one", "two"):

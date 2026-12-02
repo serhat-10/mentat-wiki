@@ -39,11 +39,13 @@ def record(data, now=None) -> None:
         sid = clean_sid(data.get("session_id"))
         if not sid:
             return
-        now = time.time() if now is None else now
         cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and data.get("cwd") else os.getcwd()
         folder = util._cwd_key(cwd)
         path = _path()
         with util.lock(path.parent / "locks" / "checkpoints", timeout=util._HOOK_LOCK_TIMEOUT):
+            # Read the clock after the lock: an entry written while we waited is newer than a time
+            # taken before, and the age filter below would drop it as coming from the future.
+            now = time.time() if now is None else now
             clean = {}
             for f, sessions in _load().items():
                 if not isinstance(sessions, dict):
