@@ -77,7 +77,7 @@ Recent experiment notes:
 ## Quickstart
 
 ```bash
-pipx install git+https://github.com/serhat-10/mentat-wiki    # or: pip install git+https://...
+pipx install mentat-wiki          # or: uv tool install mentat-wiki, or pip install mentat-wiki
 mentat-wiki init ~/vault          # creates the vault and remembers its path
 mentat-wiki install claude        # shows a diff and asks first; --dry-run only previews
 cd ~/code/my-app                  # any existing project folder
@@ -85,8 +85,8 @@ mentat-wiki project register      # name defaults to the folder: my-app
 mentat-wiki doctor                # checks the vault and the Claude Code setup
 ```
 
-It is not on PyPI yet, so install from GitHub (this needs git). If `mentat-wiki` is not found after
-a pip install, use `python -m mentat_wiki` in its place; the installer does the same.
+Python 3.10 or newer, no dependencies. If `mentat-wiki` is not found after a pip install, use
+`python -m mentat_wiki` in its place; the installer does the same.
 
 Then start Claude Code in `~/code/my-app`. The first session says there is nothing recorded yet; from
 the first `/wrap` on, every session starts where the last one stopped.
@@ -277,7 +277,8 @@ Everything else asks once (`chatter` is `never`).
 
 ## Uninstall
 
-`mentat-wiki uninstall claude`, then `pipx uninstall mentat-wiki` or `pip uninstall mentat-wiki`.
+`mentat-wiki uninstall claude`, then `pipx uninstall mentat-wiki`, `uv tool uninstall mentat-wiki`
+or `pip uninstall mentat-wiki`.
 Your vault stays plain Markdown.
 
 ## Documentation
